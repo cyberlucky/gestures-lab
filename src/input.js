@@ -57,29 +57,42 @@ function emitSticks(sticks) {
 
 function handleSnapshot(buttons, axes) {
   const names = (i) => STANDARD_BUTTONS[i] ?? `#${i}`;
+  // кнопка может прийти объектом (пад) или булеаном (клавиатура)
+  const pressedOf = (b) => (typeof b === 'object' ? !!b.pressed : !!b);
+  const valueOf = (b) => (typeof b === 'object' ? (b.value ?? (b.pressed ? 1 : 0)) : (b ? 1 : 0));
 
   if (prev) {
-    buttons.forEach((pressed, i) => {
-      if (pressed && !prev.buttons[i]) {
-        events.emit('button:pressed', { index: i, name: names(i) });
-      }
-      if (!pressed && prev.buttons[i]) {
-        events.emit('button:released', { index: i, name: names(i) });
-      }
+    buttons.forEach((b, i) => {
+      const p = pressedOf(b), pp = prev.buttons[i];
+      if (p && !pp) events.emit('button:pressed', { index: i, name: names(i) });
+      if (!p && pp) events.emit('button:released', { index: i, name: names(i) });
     });
   }
 
-  // левый стик — axes 0/1, правый — axes 2/3
+  // аналоговые триггеры: LT (6) и RT (7)
+  const trig = [valueOf(buttons[6]), valueOf(buttons[7])];
+  if (!prev || Math.abs(trig[0] - prev.triggers[0]) > 0.02) {
+    events.emit('trigger:moved', { index: 6, name: 'LT', value: trig[0] });
+  }
+  if (!prev || Math.abs(trig[1] - prev.triggers[1]) > 0.02) {
+    events.emit('trigger:moved', { index: 7, name: 'RT', value: trig[1] });
+  }
+
   emitSticks([
     applyDeadzone(axes[0] ?? 0, axes[1] ?? 0),
     applyDeadzone(axes[2] ?? 0, axes[3] ?? 0),
   ]);
 
-  prev = { buttons, sticks: [
-    applyDeadzone(axes[0] ?? 0, axes[1] ?? 0),
-    applyDeadzone(axes[2] ?? 0, axes[3] ?? 0),
-  ]};
+  prev = {
+    buttons: buttons.map(pressedOf),
+    sticks: [
+      applyDeadzone(axes[0] ?? 0, axes[1] ?? 0),
+      applyDeadzone(axes[2] ?? 0, axes[3] ?? 0),
+    ],
+    triggers: trig,
+  };
 }
+
 
 function handleKeyboard() {
   const tx = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
@@ -106,7 +119,7 @@ function poll() {
       connected = true;
       events.emit('pad:connected', { id: pad.id, mapping: pad.mapping });
     }
-    handleSnapshot(pad.buttons.map((b) => b.pressed), pad.axes);
+    handleSnapshot(pad.buttons, pad.axes);
   } else {
     if (connected) {
       connected = false;
