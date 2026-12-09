@@ -224,12 +224,25 @@ const Preview = {
       ctx.fillStyle = LIME;
       dot(cx + Math.cos(now * 1.3) * r, cy + Math.sin(now * 1.3) * r, 4);
     } else if (id === 'arc') {
-      const cy2 = cy + q.h * .14;
-      ctx.beginPath(); ctx.arc(cx, cy2, r, -Math.PI * .85, -Math.PI * .15); ctx.stroke();
+      const AL = Math.PI * 160 / 180, AR = Math.PI * 20 / 180;
+      const ang = t => AL - (AL - AR) * t;
+      const r2 = Math.min(q.w, q.h) * .38;
+
+      // база
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(cx, cy, r2, AR, AL); ctx.strokeStyle = MID; ctx.stroke();
+
+      // сегмент
+      const c = .65, h = .07;
+      ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.arc(cx, cy, r2, ang(c + h), ang(c - h)); ctx.strokeStyle = LIME; ctx.stroke();
+
+      // маркер: ходит туда-сюда по дуге
       const k = (Math.sin(now * 1.6) + 1) / 2;
-      const a = -Math.PI * .85 + Math.PI * .7 * k;
-      ctx.fillStyle = LIME;
-      dot(cx + Math.cos(a) * r, cy2 + Math.sin(a) * r, 4);
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(ang(k)) * r2, cy + Math.sin(ang(k)) * r2, 4, 0, TAU);
+      ctx.fillStyle = LIME; ctx.fill();
+
     } else if (id === 'sector') {
       const half = .25 + .35 * (Math.sin(now * 1.8) + 1) / 2;
       ctx.fillStyle = 'rgba(198,255,51,.4)';
