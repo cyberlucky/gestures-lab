@@ -1,12 +1,10 @@
 // main.js — витрина gestures-lab.
-// Один рендер, четыре состояния: showcase → armed → running → result.
-// Переходы — морфинг прямоугольника тайла в арену и обратно.
-// Пробное кольцо встроено как демо первой механики; когда задач станет две,
-// логика испытания переезжает в src/tasks/ring.js.
 import { events as bus } from './event-system.js';
 import { startInput } from './input.js';
 import { startPointer } from './input-pointer.js';
 import './gestures.js'; // сам подписывается на кнопки при импорте
+import { taskById } from './tasks/index.js';
+
 
 
 
@@ -70,12 +68,7 @@ function moveSelection(dx, dy) {
 /* ---------- геометрия ---------- */
 
 const ease = t => t < .5 ? 4*t*t*t : 1 - Math.pow(-2*t + 2, 3) / 2;
-const angDiff = (a, b) => {
-  let d = (a - b) % TAU;
-  if (d >  Math.PI) d -= TAU;
-  if (d < -Math.PI) d += TAU;
-  return d;
-};
+
 const inRect = (p, r) =>
   p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
 
@@ -117,37 +110,44 @@ function back() {
   });
 }
 function startTrial() {
-  app.trial = {
-    angle: Math.random() * TAU,
-    speed: 2.0 + Math.random() * .8,   // рад/с — ручка из будущего конфига задачи
-    half:  .42,                        // полуширина сектора
-    t0:    app.now,
-  };
+  app.trial = taskById(app.sel).spawn(app.now);
   app.phase = 'running';
 }
-function finish(ok) {
-  app.result = {
-    ok,
-    timeMs: Math.round((app.now - app.trial.t0) * 1000),
-    speed:  +app.trial.speed.toFixed(2),
-    t: app.now,
-  };
+
+function finish(verdict) {
+  app.result = { ...verdict, t: app.now };
   app.phase = 'result';
-  // первая телеметрия: снимок конфига рядом с попыткой — фундамент DDA
-  console.log('[gestures-lab] task:completed', {
-    task: app.sel, ok, timeMs: app.result.timeMs,
-    config: { markerSpeed: app.result.speed, sectorHalf: app.trial.half },
-  });
+  console.log('[gestures-lab] task:completed',
+    { task: app.sel, ok: verdict.ok, timeMs: verdict.timeMs });
 }
-function evalPress() {
-  const d = Math.abs(angDiff(app.trial.angle, -Math.PI / 2));
-  finish(d <= app.trial.half);
-}
-function pressAction() {
+
+function actionPress() {
   if (app.anim) return;
-  if (app.phase === 'armed'   && app.sel === 'ring') startTrial();
-  else if (app.phase === 'running') evalPress();
-  else if (app.phase === 'result')  back();
+  if (app.phase === 'showcase') {
+    if (app.hover) select(app.hover);
+    return;
+  }
+  if (app.phase === 'armed') {
+    const task = taskById(app.sel);
+    if (!task) return;
+    startTrial();
+    task.press?.(app.trial, app.now);
+    return;
+  }
+  if (app.phase === 'running') {
+    const task = taskById(app.sel);
+    if (task.judge) finish(task.judge(app.trial, app.now));
+    else task.press?.(app.trial, app.now);
+    return;
+  }
+  if (app.phase === 'result') back();
+}
+
+function actionRelease() {
+  if (app.phase !== 'running' || !app.trial) return;
+  const task = taskById(app.sel);
+  const v = task?.release?.(app.trial, app.now);
+  if (v) finish(v);
 }
 
 // Мышь/тач: pointer:down — клик и действие, pointer:move — hover
@@ -158,9 +158,11 @@ bus.on('pointer:down', (p) => {
     const rects = tileRects();
     for (const t of TILES) if (inRect(pt, rects[t.id])) { select(t.id); break; }
   } else {
-    pressAction();
+    actionPress();
   }
 });
+
+bus.on('pointer:up', () => actionRelease());
 
 bus.on('pointer:move', (p) => {
   if (app.phase !== 'showcase' || app.anim) return;
@@ -172,14 +174,12 @@ bus.on('pointer:move', (p) => {
 
 // Кнопки: B — выход (мгновенно, на нажатии), A — действие (на отпускании, tap)
 bus.on('button:pressed', (b) => {
+  if (b.name === 'A') { actionPress(); return; }
   if (b.name === 'B' && (app.phase === 'armed' || app.phase === 'running')) { back(); return; }
-  if (b.name === 'A') {
-    if (app.phase === 'showcase' && app.hover && !app.anim) { select(app.hover); return; }
-    if (app.phase === 'armed' && app.sel === 'ring') { startTrial(); return; }
-    if (app.phase === 'running') { evalPress(); return; }
-    if (app.phase === 'result') { back(); return; }
-  }
   if (NAV[b.name]) moveSelection(...NAV[b.name]);
+});
+bus.on('button:released', (b) => {
+  if (b.name === 'A') actionRelease();
 });
 
 // ---- стик с порогом и кулдауном ----
@@ -298,20 +298,18 @@ function drawArena() {
   ctx.fillText(title, cx, q.y + 30);
 
   if (app.phase === 'armed') {
+    const task = taskById(app.sel);
     ctx.font = `${Math.max(11, q.w * .04)}px monospace`;
-    if (app.sel === 'ring') {
+    if (task) {
       ctx.fillStyle = MID;
-      ctx.fillText('нажми, чтобы начать', cx, cy - q.w * .18);
+      ctx.fillText(task.armedHint ?? 'нажми, чтобы начать', cx, cy - q.w * .18);
       drawButtonGlyph(cx, cy, Math.sin(app.now * 4) * 3 + 1, q.w * .08);
-      ctx.fillStyle = 'rgba(198,255,51,.35)';
     } else {
       ctx.fillStyle = MID;
-      ctx.fillText('квадрат ждёт жильца — первым', cx, cy - q.w * .03);
-      ctx.fillStyle = LIME;
-      ctx.fillText('заселится ring.js', cx, cy + q.w * .04);
+      ctx.fillText('квадрат ждёт жильца', cx, cy - q.w * .03);
     }
   } else if (app.phase === 'running') {
-    drawRingTrial(cx, cy, q.w * .3);
+    taskById(app.sel).draw(ctx, q, app.trial);
   } else if (app.phase === 'result') {
     const k = Math.min(1, (app.now - app.result.t) / .4);
     ctx.fillStyle = `rgba(198,255,51,${((app.result.ok ? .16 : .05) * (1 - k)).toFixed(3)})`;
@@ -334,19 +332,6 @@ function drawButtonGlyph(cx, cy, lift, r) {
   ctx.textAlign = 'left';
 }
 
-function drawRingTrial(cx, cy, R) {
-  const tr = app.trial;
-  ctx.fillStyle = 'rgba(198,255,51,.16)';
-  wedge(cx, cy, R, -Math.PI/2 - tr.half, -Math.PI/2 + tr.half); ctx.fill();
-  ctx.strokeStyle = DIM; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.stroke();
-  ctx.fillStyle = LIME;
-  dot(cx + Math.cos(tr.angle) * R, cy + Math.sin(tr.angle) * R, 5);
-  const left = 1 - Math.min(1, (app.now - tr.t0) / 4);
-  ctx.fillStyle = MID;
-  ctx.fillRect(cx - R, cy + R + 16, R * 2 * left, 4);
-}
-
 /* ---------- цикл ---------- */
 
 let last = performance.now();
@@ -360,8 +345,12 @@ function frame(ts) {
     if (app.anim.t >= 1) { const cb = app.anim.onDone; app.anim = null; cb && cb(); }
   }
   if (app.phase === 'running' && app.trial) {
-    app.trial.angle += app.trial.speed * dt;
-    if (app.now - app.trial.t0 > 4) finish(false);   // дедлайн
+    const task = taskById(app.sel);
+    task.step?.(app.trial, dt);
+    const deadline = task.deadline ?? 4;
+    if (app.now - app.trial.t0 > deadline) {
+      finish({ ok: false, timeMs: Math.round(deadline * 1000) });
+    }
   }
   draw();
   requestAnimationFrame(frame);
