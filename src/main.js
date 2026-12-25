@@ -4,9 +4,7 @@ import { startInput } from './input.js';
 import { startPointer } from './input-pointer.js';
 import './gestures.js'; // сам подписывается на кнопки при импорте
 import { taskById } from './tasks/index.js';
-
-
-
+import { wrapText } from './tasks/utils.js';
 
 const canvas = document.getElementById('lab');
 const ctx = canvas.getContext('2d');
@@ -315,7 +313,7 @@ function drawArena() {
     ctx.font = `${Math.max(11, q.w * .04)}px monospace`;
     if (task) {
       ctx.fillStyle = MID;
-      ctx.fillText(task.armedHint ?? 'нажми, чтобы начать', cx, cy - q.w * .18);
+      wrapText(ctx, task.armedHint, cx, cy - q.w * .18, 250, 13);
       drawButtonGlyph(cx, cy, Math.sin(app.now * 4) * 3 + 1, q.w * .08);
     } else {
       ctx.fillStyle = MID;
