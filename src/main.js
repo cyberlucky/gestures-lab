@@ -5,6 +5,7 @@ import { startPointer } from './input-pointer.js';
 import './gestures.js'; // сам подписывается на кнопки при импорте
 import { taskById } from './tasks/index.js';
 import { wrapText } from './tasks/utils.js';
+import { hideFlaskOverlay } from './tasks/challenges/flask.js';
 
 const canvas = document.getElementById('lab');
 const ctx = canvas.getContext('2d');
@@ -32,7 +33,8 @@ const TILES = [
   { id: 'ring',   title: 'кольцо-прицел' },
   { id: 'arc',    title: 'дуга' },
   { id: 'sector', title: 'сектор' },
-  { id: 'dual',   title: 'два стика' },
+  { id: 'dual',   title: 'два клика' },
+  { id: 'flask',  title: 'мини-игра flask' },
 ];
 
 const app = {
@@ -48,18 +50,19 @@ const app = {
 
 // ---- навигация по витрине: крестовина ----
 const NAV = { Up: [0, -1], Down: [0, 1], Left: [-1, 0], Right: [1, 0] };
-const GRID = [ // порядок обхода: ring, arc, sector, dual
+const GRID = [ // порядок обхода: ring, arc, sector, dual, flask
   ['ring', 'arc'],
   ['sector', 'dual'],
+  ['flask']
 ];
 
 function moveSelection(dx, dy) {
   if (app.phase !== 'showcase' || app.anim) return;
-  if (!app.hover) { app.hover = 'ring'; return; } // ничего не выбрано — старт с первого
+  if (!app.hover) { app.hover = 'ring'; return; }
   const cur = TILES.findIndex(t => t.id === app.hover);
   const col = cur % 2, row = Math.floor(cur / 2);
-  const nc = Math.max(0, Math.min(1, col + dx));
-  const nr = Math.max(0, Math.min(1, row + dy));
+  const nr = Math.max(0, Math.min(GRID.length - 1, row + dy));
+  const nc = Math.max(0, Math.min(GRID[nr].length - 1, col + dx));
   app.hover = GRID[nr][nc];
 }
 
@@ -78,6 +81,7 @@ function tileRects() {
     arc:    { x: gx+s+g, y: gy,     w: s, h: s },
     sector: { x: gx,     y: gy+s+g, w: s, h: s },
     dual:   { x: gx+s+g, y: gy+s+g, w: s, h: s },
+    flask:  { x: W/2 - s/2, y: gy + 2*(s+g), w: s, h: s },
   };
 }
 const arenaRect = () => {
@@ -100,9 +104,11 @@ function select(id) {
   app.phase = 'armed';
   morph(arenaRect(), 350);
 }
+// в back(): спрятать оверлей, иначе последний кадр колбы повиснет над витриной
 function back() {
   if (app.anim) return;
   morph(tileRects()[app.sel], 320, () => {
+    hideFlaskOverlay();
     app.phase = 'showcase';
     app.sel = app.rect = app.trial = app.result = null;
   });
@@ -111,7 +117,6 @@ function startTrial() {
   app.trial = taskById(app.sel).spawn(app.now);
   app.phase = 'running';
 }
-
 function finish(verdict) {
   app.result = { ...verdict, t: app.now };
   app.phase = 'result';
@@ -138,7 +143,6 @@ function actionPress() {
     else task.press?.(app.trial, app.now);
     return;
   }
-  if (app.phase === 'result') back();
 }
 
 function actionRelease() {
@@ -173,7 +177,7 @@ bus.on('pointer:move', (p) => {
 // Кнопки: B — выход (мгновенно, на нажатии), A — действие (на отпускании, tap)
 bus.on('button:pressed', (b) => {
   if (b.name === 'A') { actionPress(); return; }
-  if (b.name === 'B' && (app.phase === 'armed' || app.phase === 'running')) { back(); return; }
+  if (b.name === 'B' && app.phase !== 'showcase') { back(); return; }
   if (NAV[b.name]) moveSelection(...NAV[b.name]);
 });
 bus.on('button:released', (b) => {
@@ -215,45 +219,70 @@ const Preview = {
     const cx = q.x + q.w/2, cy = q.y + q.h/2, r = Math.min(q.w, q.h) * .3;
     ctx.strokeStyle = DIM; ctx.lineWidth = 1.5;
     if (id === 'ring') {
-      ctx.beginPath(); ctx.arc(cx, cy, r, 0, TAU); ctx.stroke();
-      const p = (Math.sin(now * 2) + 1) / 2;
-      ctx.fillStyle = `rgba(198,255,51,${(.12 + .18 * p).toFixed(3)})`;
-      wedge(cx, cy, r, -Math.PI/2 - .4, -Math.PI/2 + .4); ctx.fill();
-      ctx.fillStyle = LIME;
-      dot(cx + Math.cos(now * 1.3) * r, cy + Math.sin(now * 1.3) * r, 4);
+        ctx.beginPath(); ctx.arc(cx, cy, r, 0, TAU); ctx.stroke();
+        const p = (Math.sin(now * 2) + 1) / 2;
+        ctx.fillStyle = `rgba(198,255,51,${(.12 + .18 * p).toFixed(3)})`;
+        wedge(cx, cy, r, -Math.PI/2 - .4, -Math.PI/2 + .4); ctx.fill();
+        ctx.fillStyle = LIME;
+        dot(cx + Math.cos(now * 1.3) * r, cy + Math.sin(now * 1.3) * r, 4);
     } else if (id === 'arc') {
-      const AL = Math.PI * 160 / 180, AR = Math.PI * 20 / 180;
-      const ang = t => AL - (AL - AR) * t;
-      const r2 = Math.min(q.w, q.h) * .38;
+        const AL = Math.PI * 160 / 180, AR = Math.PI * 20 / 180;
+        const ang = t => AL - (AL - AR) * t;
+        const r2 = Math.min(q.w, q.h) * .38;
 
-      // база
-      ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.arc(cx, cy, r2, AR, AL); ctx.strokeStyle = MID; ctx.stroke();
+        // база
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(cx, cy, r2, AR, AL); ctx.strokeStyle = MID; ctx.stroke();
 
-      // сегмент
-      const c = .65, h = .07;
-      ctx.lineWidth = 6;
-      ctx.beginPath(); ctx.arc(cx, cy, r2, ang(c + h), ang(c - h)); ctx.strokeStyle = LIME; ctx.stroke();
+        // сегмент
+        const c = .65, h = .07;
+        ctx.lineWidth = 6;
+        ctx.beginPath(); ctx.arc(cx, cy, r2, ang(c + h), ang(c - h)); ctx.strokeStyle = LIME; ctx.stroke();
 
-      // маркер: ходит туда-сюда по дуге
-      const k = (Math.sin(now * 1.6) + 1) / 2;
-      ctx.beginPath();
-      ctx.arc(cx + Math.cos(ang(k)) * r2, cy + Math.sin(ang(k)) * r2, 4, 0, TAU);
-      ctx.fillStyle = LIME; ctx.fill();
+        // маркер: ходит туда-сюда по дуге
+        const k = (Math.sin(now * 1.6) + 1) / 2;
+        ctx.beginPath();
+        ctx.arc(cx + Math.cos(ang(k)) * r2, cy + Math.sin(ang(k)) * r2, 4, 0, TAU);
+        ctx.fillStyle = LIME; ctx.fill();
 
     } else if (id === 'sector') {
-      const half = .25 + .35 * (Math.sin(now * 1.8) + 1) / 2;
-      ctx.fillStyle = 'rgba(198,255,51,.4)';
-      wedge(cx, cy, r, -Math.PI/2 - half, -Math.PI/2 + half); ctx.fill();
-      ctx.fillStyle = LIME; dot(cx, cy, 3);
+        const half = .25 + .35 * (Math.sin(now * 1.8) + 1) / 2;
+        ctx.fillStyle = 'rgba(198,255,51,.4)';
+        wedge(cx, cy, r, -Math.PI/2 - half, -Math.PI/2 + half); ctx.fill();
+        ctx.fillStyle = LIME; dot(cx, cy, 3);
+    } else if (id === 'flask') {
+        const t = now, fy = q.y + q.h * .9;
+        ctx.strokeStyle = MID; ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(q.x + q.w*.38, q.y + q.h*.18);
+        ctx.lineTo(q.x + q.w*.38, q.y + q.h*.44);
+        ctx.lineTo(q.x + q.w*.18, fy);
+        ctx.lineTo(q.x + q.w*.82, fy);
+        ctx.lineTo(q.x + q.w*.62, q.y + q.h*.44);
+        ctx.lineTo(q.x + q.w*.62, q.y + q.h*.18);
+        ctx.stroke();
+        // уровень «дышит», поверхность волнуется
+        const lvl = .5 + .25 * Math.sin(t * 1.2);
+        const top = fy - (fy - (q.y + q.h*.44)) * lvl;
+        ctx.fillStyle = 'rgba(198,255,51,.25)';
+        ctx.beginPath();
+        ctx.moveTo(q.x + q.w*.20, top);
+        for (let px = 0; px <= q.w * .6; px += 4)
+          ctx.lineTo(q.x + q.w*.20 + px, top + Math.sin(px * .2 + t * 4) * 1.5);
+        ctx.lineTo(q.x + q.w*.80, fy);
+        ctx.lineTo(q.x + q.w*.20, fy);
+        ctx.closePath();
+        ctx.fill();
     } else if (id === 'dual') {
-      ctx.setLineDash([3, 4]);
-      ctx.beginPath(); ctx.arc(cx, cy, r, 0, TAU); ctx.stroke();
-      ctx.setLineDash([]);
-      const a = now * 1.5;
-      ctx.fillStyle = LIME;
-      dot(cx + Math.cos(a) * r, cy + Math.sin(a) * r, 4);
-      dot(cx + Math.cos(-a * 1.3) * r * .55, cy + Math.sin(-a * 1.3) * r * .55, 4);
+      // две точки-цели, пульсируют по очереди
+      const off = q.w * .22;
+      [-1, 1].forEach((sgn, i) => {
+        const p = .5 + .5 * Math.sin(now * 3 + i * Math.PI);
+        ctx.beginPath();
+        ctx.arc(cx + sgn * off, cy, r * (.3 + .25 * p), 0, TAU);
+        ctx.strokeStyle = MID; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = LIME; dot(cx + sgn * off, cy, 3);
+      });
     }
   }
 };
@@ -296,15 +325,21 @@ function drawShowcase() {
 
 function drawArena() {
   const q = app.rect; if (!q) return;
+
+  // тональность результата: лайм на успехе, красный на провале, лайм вне result
+  const fail = app.phase === 'result' && !app.result.ok;
+  const ACCrgb = fail ? '255,68,1' : '198,255,51';
+  const ACC    = fail ? '#ff4401'  : LIME;
+
   const pulse = .5 + .3 * Math.sin(app.now * 4);
-  ctx.strokeStyle = `rgba(198,255,51,${pulse.toFixed(3)})`;
+  ctx.strokeStyle = `rgba(${ACCrgb},${pulse.toFixed(3)})`;
   ctx.lineWidth = 2;
   roundRectPath(q.x, q.y, q.w, q.h, 12); ctx.stroke();
 
   const cx = q.x + q.w / 2, cy = q.y + q.h / 2;
   const title = TILES.find(x => x.id === app.sel).title;
 
-  ctx.fillStyle = LIME; ctx.textAlign = 'center';
+  ctx.fillStyle = ACC; ctx.textAlign = 'center';
   ctx.font = `600 ${Math.max(12, q.w * .055)}px monospace`;
   ctx.fillText(title, cx, q.y + 30);
 
@@ -313,7 +348,7 @@ function drawArena() {
     ctx.font = `${Math.max(11, q.w * .04)}px monospace`;
     if (task) {
       ctx.fillStyle = MID;
-      wrapText(ctx, task.armedHint, cx, cy - q.w * .18, 250, 13);
+      wrapText(ctx, task.armedHint, cx, cy - q.w * .26, 250, 13);
       drawButtonGlyph(cx, cy, Math.sin(app.now * 4) * 3 + 1, q.w * .08);
     } else {
       ctx.fillStyle = MID;
@@ -322,14 +357,34 @@ function drawArena() {
   } else if (app.phase === 'running') {
     taskById(app.sel).draw(ctx, q, app.trial);
   } else if (app.phase === 'result') {
-    const k = Math.min(1, (app.now - app.result.t) / .4);
-    ctx.fillStyle = `rgba(198,255,51,${((app.result.ok ? .16 : .05) * (1 - k)).toFixed(3)})`;
-    roundRectPath(q.x, q.y, q.w, q.h, 12); ctx.fill();
-    ctx.fillStyle = app.result.ok ? LIME : MID;
-    ctx.font = `600 ${Math.max(16, q.w * .07)}px monospace`;
-    ctx.fillText(app.result.ok ? 'УСПЕХ' : 'МИМО', cx, cy - q.w * .04);
-    ctx.font = `${Math.max(11, q.w * .04)}px monospace`;
-    ctx.fillText(app.result.timeMs + ' мс', cx, cy + q.w * .05);
+    // сцена доигрывается у всех задач — финал колбы виден вживую
+    taskById(app.sel).draw(ctx, q, app.trial);
+
+    // баннер — всем, кроме колбы: у неё исход показывает сама сцена
+    if (app.sel !== 'flask') {
+      const dtR = app.now - app.result.t;
+      const show = Math.min(1, Math.max(0, (dtR - 0.6) / .2));
+      if (show > 0) {
+        ctx.save();
+        ctx.globalAlpha = show;
+        const by = q.y + q.h * .08;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+
+        // подложка в тональности результата
+        ctx.fillStyle = `rgba(${ACCrgb},${(fail ? .16 : .14).toFixed(3)})`;
+        roundRectPath(q.x, q.y, q.w, q.h, 12); ctx.fill();
+
+        ctx.font = `600 ${Math.max(16, q.w * .07)}px monospace`;
+        ctx.fillStyle = ACC;
+        ctx.fillText(app.result.ok ? 'УСПЕХ' : 'МИМО', cx, by + q.w * .06);
+
+        ctx.font = `${Math.max(11, q.w * .04)}px monospace`;
+        ctx.fillStyle = fail ? 'rgba(255,110,70,.85)' : 'rgba(198,255,51,.85)';
+        ctx.fillText(app.result.timeMs + ' мс', cx, by + q.w * .15);
+        ctx.restore();               // restore внутри той же пары
+      }
+    }
   }
   ctx.textAlign = 'left';
 }
@@ -355,12 +410,13 @@ function frame(ts) {
     app.rect = lerpRect(app.anim.from, app.anim.to, ease(app.anim.t));
     if (app.anim.t >= 1) { const cb = app.anim.onDone; app.anim = null; cb && cb(); }
   }
-  if (app.phase === 'running' && app.trial) {
+  if (app.trial) {
     const task = taskById(app.sel);
-    task.step?.(app.trial, dt);
-    const deadline = task.deadline ?? 4;
-    if (app.now - app.trial.t0 > deadline) {
-      finish({ ok: false, timeMs: Math.round(deadline * 1000) });
+    task.step?.(app.trial, dt);            // тик и в running, и в result
+    if (app.phase === 'running') {
+      const deadline = task.deadline ?? 4;
+      if (app.now - app.trial.t0 > deadline)
+        finish({ ok: false, timeMs: Math.round(deadline * 1000) });
     }
   }
   draw();
