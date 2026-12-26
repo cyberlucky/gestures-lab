@@ -162,41 +162,154 @@ export const flask = {
 // ============================================================
 // ГЕОМЕТРИЯ — точный перенос из chemicalBottle.svg (236×321)
 // ============================================================
+// ============================================================
+// ГЕОМЕТРИЯ — строится из path1.svg при загрузке модуля.
+// Лента обводки разбирается сканлайнами (правило чёт-нечет):
+// на каждой высоте находим внешние кромки и края полости.
+// ============================================================
 const VW = 236, VH = 321;
 
-// внешний контур, единицы viewBox
-const CAP   = { x1: 72, x2: 164, y1: 6, y2: 21, r: 7 };  // бортик
-const NECK  = { xl: 80, xr: 156, yCone: 95 };            // горло
-const CONE  = { bl: 10, br: 226, yBot: 292 };            // конус
-const FLOOR = { y: 318, r: 28 };                         // дно
-const WALL_T = 9;                                        // толщина стенки, ед. viewBox
+const PATH_D = "m 294.45126,424.4138 -88.70638,-0.13682 c 0,0 -32.08491,-1.63052 " +
+  "-29.48803,-41.1925 8.74659,-18.54088 23.72598,-44.90079 23.72598,-44.90079 " +
+  "l 60.71811,-115.31339 -0.43551,-101.13244 -8.55553,-0.0747 c 0,0 -11.97773," +
+  "-8.79251 0.51024,-18.11339 3.604,-0.0334 7.33751,-0.0725 16.84995,-0.11176 " +
+  "0.0546,8.69924 0.31981,121.79502 0.31981,121.79502 0,0 -78.34226,141.01482 " +
+  "-83.06312,165.09175 0.72606,13.5982 5.64583,19.43041 17.59924,23.41018 " +
+  "26.97068,0.20394 76.08204,1.62089 90.36318,1.52772 23.98928,-0.1565 " +
+  "67.24607,0.0764 91.34278,0.27462 12.54797,-1.11592 30.25866,-17.92369 " +
+  "6.40144,-52.83646 -19.86509,-38.59028 -71.82332,-137.58087 " +
+  "-71.82332,-137.58087 0,0 0.32582,-108.70271 1.01993,-121.49047 " +
+  "10.01226,-0.0313 12.91398,-0.39676 12.91398,-0.39676 0,0 13.2971,8.40607 " +
+  "1.05143,18.6108 -7.91619,0.10254 -7.39843,0.25512 -7.39843,0.25512 " +
+  "l -0.10582,101.07055 84.16722,159.52301 c 0,0 4.74518,35.64235 " +
+  "-25.41534,41.03078 -31.43236,0.78724 -91.99196,0.69063 -91.99196,0.69063 z";
 
-const SLOPE = (CONE.br - NECK.xr) / (CONE.yBot - NECK.yCone);   // 0.3553
-// вершины внешних нижних углов (остриё до скругления)
-const VOUT = { lx: NECK.xl - SLOPE * (FLOOR.y - NECK.yCone), rx: NECK.xr + SLOPE * (FLOOR.y - NECK.yCone) };
-
-// внутренняя полость = внешний контур, смещённый внутрь на WALL_T
-const CAV = {
-  xl: NECK.xl + WALL_T, xr: NECK.xr - WALL_T,          // 89 / 147
-  yCone: NECK.yCone + WALL_T * Math.sqrt(1 + SLOPE * SLOPE), // ~98.0
-  r: FLOOR.r - WALL_T,                                  // 19
-};
-CAV.vLx = CAV.xl - SLOPE * (FLOOR.y - WALL_T - CAV.yCone);    // ~13.5
-CAV.vRx = CAV.xr + SLOPE * (FLOOR.y - WALL_T - CAV.yCone);    // ~222.5
-CAV.yBot = FLOOR.y - WALL_T;                                  // 309
-
-// полуширина полости справа на высоте y (svg-единицы)
-function innerXR(y) {
-  if (y <= CAV.yCone) return CAV.xr;
-  return Math.min(CAV.vRx, CAV.xr + (y - CAV.yCone) * SLOPE);
+function parsePathD(d) {
+  const toks = d.match(/[mlczMLCZ]|-?\d*\.?\d+(?:[eE][-+]?\d+)?/g) || [];
+  const pts = [];
+  let cx = 0, cy = 0, cmd = '', nums = [];
+  const need = { m: 2, l: 2, c: 6, z: 0 };
+  const flush = () => {
+    if (!need[cmd]) return;              // ← ФИКС: 'z' и пусто — вечный цикл без этой строки
+    while (nums.length >= need[cmd]) {
+      const n = nums.splice(0, need[cmd]);
+      if (cmd === 'm' || cmd === 'l') { cx += n[0]; cy += n[1]; pts.push([cx, cy]); }
+      else if (cmd === 'c') {
+        const x0 = cx, y0 = cy;
+        const c1x = x0 + n[0], c1y = y0 + n[1];
+        const c2x = x0 + n[2], c2y = y0 + n[3];
+        const ex = x0 + n[4], ey = y0 + n[5];
+        for (let i = 1; i <= 32; i++) {
+          const t = i / 32, u = 1 - t;
+          pts.push([u*u*u*x0 + 3*u*u*t*c1x + 3*u*t*t*c2x + t*t*t*ex,
+                    u*u*u*y0 + 3*u*u*t*c1y + 3*u*t*t*c2y + t*t*t*ey]);
+        }
+        cx = ex; cy = ey;
+      }
+    }
+  };
+  for (const tok of toks) {
+    if (/[mlcz]/i.test(tok)) {
+      flush();
+      cmd = tok.toLowerCase(); nums = [];
+      if (cmd === 'z' && pts.length) { pts.push([pts[0][0], pts[0][1]]); cx = pts[0][0]; cy = pts[0][1]; }
+    } else nums.push(parseFloat(tok));
+  }
+  flush();
+  return pts;
 }
-function innerXL(y) { return VW - innerXR(y); }
-// полуширина ВНЕШНЕГО контура справа (для пены, стекающей по стенкам)
-function outerXR(y) {
-  if (y <= NECK.yCone) return NECK.xr;
-  return Math.min(VOUT.rx, NECK.xr + (y - NECK.yCone) * SLOPE);
+
+const RAW = parsePathD(PATH_D);
+
+// нормализация: bbox пути → viewBox 236×321 (равномерный масштаб, по центру)
+let mnX = 1e9, mxX = -1e9, mnY = 1e9, mxY = -1e9;
+for (const p of RAW) {
+  if (p[0] < mnX) mnX = p[0]; if (p[0] > mxX) mxX = p[0];
+  if (p[1] < mnY) mnY = p[1]; if (p[1] > mxY) mxY = p[1];
 }
-function outerXL(y) { return VW - outerXR(y); }
+const NSC = Math.min(VW / (mxX - mnX), VH / (mxY - mnY));
+const NOX = (VW - (mxX - mnX) * NSC) / 2, NOY = (VH - (mxY - mnY) * NSC) / 2;
+const POLY = RAW.map(p => [(p[0] - mnX) * NSC + NOX, (p[1] - mnY) * NSC + NOY]);
+
+// --- сканлайны: пересечения полигона с горизонталью, пары чёт-нечет ---
+const STEP = 0.5;                                   // шаг сканлайна, ед. viewBox
+const Y_TOP = Math.floor(mnY === undefined ? 0 : 0); // заглушка не нужна — см. ниже
+const P_TOP = Math.min(...POLY.map(p => p[1]));
+const P_BOT = Math.max(...POLY.map(p => p[1]));
+const N_ROWS = Math.ceil((P_BOT - P_TOP) / STEP) + 2;
+const OUT_L = new Float64Array(N_ROWS).fill(NaN);
+const OUT_R = new Float64Array(N_ROWS).fill(NaN);
+const IN_L  = new Float64Array(N_ROWS).fill(NaN);
+const IN_R  = new Float64Array(N_ROWS).fill(NaN);
+
+const edges = [];
+for (let i = 0; i < POLY.length; i++) {
+  const a = POLY[i], b = POLY[(i + 1) % POLY.length];
+  if (a[1] !== b[1]) edges.push([a, b]);
+}
+
+for (let r = 0; r < N_ROWS; r++) {
+  const y = P_TOP + r * STEP + STEP / 2;   // центр строки — не режем вершину ровно
+  const xs = [];
+  for (const [a, b] of edges) {
+    const y1 = Math.min(a[1], b[1]), y2 = Math.max(a[1], b[1]);
+    if (y >= y1 && y < y2) {
+      const x = a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+      xs.push(x);
+    }
+  }
+  if (xs.length < 2) continue;
+  xs.sort((p, q) => p - q);
+  OUT_L[r] = xs[0];
+  OUT_R[r] = xs[xs.length - 1];
+  if (xs.length >= 4) {
+    // полость — промежуток между парами, содержащий ось колбы
+    const cMid = (OUT_L[r] + OUT_R[r]) / 2;
+    for (let i = 0; i + 1 < xs.length; i += 2) {
+      if (xs[i] < cMid && cMid < xs[i + 1]) { IN_L[r] = xs[i]; IN_R[r] = xs[i + 1]; }
+    }
+  }
+}
+
+// значения с интерполяцией между строками; NaN тянем как есть
+function atY(arr, y) {
+  if (y < P_TOP || y > P_BOT) return NaN;
+  const t = (y - P_TOP) / STEP;
+  const i = Math.max(0, Math.min(N_ROWS - 2, Math.floor(t)));
+  const fr = Math.max(0, Math.min(1, t - i));
+  const a = arr[i], b = arr[i + 1];
+  if (isNaN(a) || isNaN(b)) return isNaN(a) ? b : a;
+  return a + (b - a) * fr;
+}
+
+// --- справочные величины: верх/низ контуров, плечи конусов ---
+function shoulderY(arr, side) {
+  // первая строка, где кромка начала уходить вбок от горла (плечо конуса)
+  const first = [];
+  for (let r = 0; r < N_ROWS; r++) if (!isNaN(arr[r])) first.push(r);
+  if (!first.length) return P_TOP;
+  const r0 = first[0], v0 = arr[r0];
+  for (const r of first) {
+    if (Math.abs(arr[r] - v0) > 2) return P_TOP + r * STEP;
+  }
+  return P_TOP + r0 * STEP;
+}
+
+const CAV_TOP = P_TOP + (() => { for (let r = 0; r < N_ROWS; r++) if (!isNaN(IN_L[r])) return r * STEP; return 0; })();
+const CAV_BOT = P_BOT;   // низ полости совпадает с низом ленты по сканлайну
+const OUT_SHOULDER = shoulderY(OUT_R);
+const CAV_SHOULDER = shoulderY(IN_R);
+
+// имена, на которые опирается остальной файл
+const CAP   = { x1: (OUT_L[0] + OUT_R[0]) / 2, x2: (OUT_L[0] + OUT_R[0]) / 2, y1: P_TOP, y2: CAV_TOP };
+const NECK  = { xl: 0, xr: 0, yCone: OUT_SHOULDER };
+const FLOOR = { y: P_BOT, r: 0 };
+const CAV   = { xl: 0, xr: 0, yCone: CAV_SHOULDER, yBot: CAV_BOT, r: 0, vLx: 0, vRx: 0 };
+
+function innerXR(y) { const v = atY(IN_R, y); return isNaN(v) ? atY(OUT_R, Math.max(P_TOP, Math.min(P_BOT, y))) : v; }
+function innerXL(y) { const v = atY(IN_L, y); return isNaN(v) ? atY(OUT_L, Math.max(P_TOP, Math.min(P_BOT, y))) : v; }
+function outerXR(y) { const v = atY(OUT_R, y); return isNaN(v) ? (y < P_TOP ? OUT_R[0] : OUT_R[N_ROWS - 1]) : v; }
+function outerXL(y) { const v = atY(OUT_L, y); return isNaN(v) ? (y < P_TOP ? OUT_L[0] : OUT_L[N_ROWS - 1]) : v; }
 
 // вписываем viewBox в прямоугольник рисования без искажения пропорций
 function fit(r) {
@@ -206,39 +319,37 @@ function fit(r) {
 const XS = (v, f) => f.ox + v * f.s;
 const YS = (v, f) => f.oy + v * f.s;
 
-// внешний контур колбы (замкнутый), скругления через arcTo — как в SVG
+// внешний контур: левая кромка вниз, дно, правая кромка вверх, замыкание
 function flaskPath(ctx, f) {
-  const c = CAP.r, R = FLOOR.r;
   ctx.beginPath();
-  ctx.moveTo(XS(CAP.x1, f), YS(CAP.y2, f));                       // низ бортика слева
-  ctx.lineTo(XS(CAP.x1, f), YS(CAP.y1 + c, f));
-  ctx.arcTo(XS(CAP.x1, f), YS(CAP.y1, f), XS(CAP.x1 + c, f), YS(CAP.y1, f), c * f.s);
-  ctx.lineTo(XS(CAP.x2 - c, f), YS(CAP.y1, f));
-  ctx.arcTo(XS(CAP.x2, f), YS(CAP.y1, f), XS(CAP.x2, f), YS(CAP.y2, f), c * f.s);
-  ctx.lineTo(XS(CAP.x2, f), YS(CAP.y2, f));
-  ctx.lineTo(XS(NECK.xr, f), YS(CAP.y2, f));                      // к правой стенке горла
-  ctx.lineTo(XS(NECK.xr, f), YS(NECK.yCone, f));                  // горло вниз
-  // конус вправо-вниз + правый нижний угол (arcTo сам доводит линию до касательной)
-  ctx.arcTo(XS(VOUT.rx, f), YS(FLOOR.y, f), XS(VOUT.lx + R, f), YS(FLOOR.y, f), R * f.s);
-  // дно + левый нижний угол (next — точка на конусе)
-  ctx.arcTo(XS(VOUT.lx, f), YS(FLOOR.y, f), XS(NECK.xl, f), YS(NECK.yCone, f), R * f.s);
-  ctx.lineTo(XS(NECK.xl, f), YS(NECK.yCone, f));                  // конус влево-вверх
-  ctx.lineTo(XS(NECK.xl, f), YS(CAP.y2, f));                      // горло вверх
-  ctx.lineTo(XS(CAP.x1, f), YS(CAP.y2, f));                       // к бортику
+  let first = true;
+  for (let r = 0; r < N_ROWS; r++) {
+    if (isNaN(OUT_L[r])) continue;
+    const x = XS(OUT_L[r], f), y = YS(P_TOP + r * STEP, f);
+    first ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    first = false;
+  }
+  for (let r = N_ROWS - 1; r >= 0; r--) {
+    if (isNaN(OUT_R[r])) continue;
+    ctx.lineTo(XS(OUT_R[r], f), YS(P_TOP + r * STEP, f));
+  }
   ctx.closePath();
 }
 
-// внутренняя полость; closeTop=true замыкает по-верху (для клипа и evenodd);
-// continuePath=true добавляет подпуть к текущему пути (для заливки стекла)
+// полость: замкнутая; closeTop=true замыкает по-верху; continuePath — без beginPath
 function cavityPath(ctx, f, closeTop = false, continuePath = false) {
-  const R = CAV.r;
   if (!continuePath) ctx.beginPath();
-  ctx.moveTo(XS(CAV.xl, f), YS(CAP.y2, f));                       // верх полости слева
-  ctx.lineTo(XS(CAV.xl, f), YS(CAV.yCone, f));
-  ctx.arcTo(XS(CAV.vLx, f), YS(CAV.yBot, f), XS(CAV.vLx + R, f), YS(CAV.yBot, f), R * f.s);
-  ctx.lineTo(XS(CAV.vRx - R, f), YS(CAV.yBot, f));                // внутреннее дно
-  ctx.arcTo(XS(CAV.vRx, f), YS(CAV.yBot, f), XS(CAV.xr, f), YS(CAV.yCone, f), R * f.s);
-  ctx.lineTo(XS(CAV.xr, f), YS(CAP.y2, f));                       // горло вверх
+  let first = true;
+  for (let r = 0; r < N_ROWS; r++) {
+    if (isNaN(IN_L[r])) continue;
+    const x = XS(IN_L[r], f), y = YS(P_TOP + r * STEP, f);
+    first ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    first = false;
+  }
+  for (let r = N_ROWS - 1; r >= 0; r--) {
+    if (isNaN(IN_R[r])) continue;
+    ctx.lineTo(XS(IN_R[r], f), YS(P_TOP + r * STEP, f));
+  }
   if (closeTop) ctx.closePath();
 }
 
