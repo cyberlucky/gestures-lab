@@ -2,6 +2,11 @@
 // Рецепт из 3 шагов, шаг — одна из механик реестра. Любой налив поднимает уровень.
 // Ошибка портит цвет: 2 порчи — взрыв, уровень выше 100% — переполнение.
 // Исходы: win (сияние и искры), explode (вспышка и осколки), overflow (пена через край).
+//
+// ГЕОМЕТРИЯ: профиль перенесён один в один с chemicalBottle.svg (viewBox 236×321).
+// Рисуем в ТРИ слоя: (1) стекло — заливка между внешним и внутренним контуром
+// плюс неоновый внешний штрих; (2) внутренняя стенка — offset внешнего контура
+// на толщину WALL_T, тонкий штрих; (3) жидкость — клип по внутренней полости.
 
 import { taskById } from '../index.js';
 
@@ -143,43 +148,107 @@ export const flask = {
   },
 };
 
-// контур колбы Эрленмейера (координаты в долях r.w / r.h)
-function flaskPath(ctx, r) {
-  const P = [
-    [0.40, 0.14], [0.60, 0.14], // горло
-    [0.60, 0.44], [0.90, 0.90], // правая стенка на конус
-    [0.10, 0.90],               // дно
-    [0.40, 0.44],               // левая стенка
-  ];
+// ============================================================
+// ГЕОМЕТРИЯ — точный перенос из chemicalBottle.svg (236×321)
+// ============================================================
+const VW = 236, VH = 321;
+
+// внешний контур, единицы viewBox
+const CAP   = { x1: 72, x2: 164, y1: 6, y2: 21, r: 7 };  // бортик
+const NECK  = { xl: 80, xr: 156, yCone: 95 };            // горло
+const CONE  = { bl: 10, br: 226, yBot: 292 };            // конус
+const FLOOR = { y: 318, r: 28 };                         // дно
+const WALL_T = 9;                                        // толщина стенки, ед. viewBox
+
+const SLOPE = (CONE.br - NECK.xr) / (CONE.yBot - NECK.yCone);   // 0.3553
+// вершины внешних нижних углов (остриё до скругления)
+const VOUT = { lx: NECK.xl - SLOPE * (FLOOR.y - NECK.yCone), rx: NECK.xr + SLOPE * (FLOOR.y - NECK.yCone) };
+
+// внутренняя полость = внешний контур, смещённый внутрь на WALL_T
+const CAV = {
+  xl: NECK.xl + WALL_T, xr: NECK.xr - WALL_T,          // 89 / 147
+  yCone: NECK.yCone + WALL_T * Math.sqrt(1 + SLOPE * SLOPE), // ~98.0
+  r: FLOOR.r - WALL_T,                                  // 19
+};
+CAV.vLx = CAV.xl - SLOPE * (FLOOR.y - WALL_T - CAV.yCone);    // ~13.5
+CAV.vRx = CAV.xr + SLOPE * (FLOOR.y - WALL_T - CAV.yCone);    // ~222.5
+CAV.yBot = FLOOR.y - WALL_T;                                  // 309
+
+// полуширина полости справа на высоте y (svg-единицы)
+function innerXR(y) {
+  if (y <= CAV.yCone) return CAV.xr;
+  return Math.min(CAV.vRx, CAV.xr + (y - CAV.yCone) * SLOPE);
+}
+function innerXL(y) { return VW - innerXR(y); }
+// полуширина ВНЕШНЕГО контура справа (для пены, стекающей по стенкам)
+function outerXR(y) {
+  if (y <= NECK.yCone) return NECK.xr;
+  return Math.min(VOUT.rx, NECK.xr + (y - NECK.yCone) * SLOPE);
+}
+function outerXL(y) { return VW - outerXR(y); }
+
+// вписываем viewBox в прямоугольник рисования без искажения пропорций
+function fit(r) {
+  const s = Math.min(r.w / VW, r.h / VH);
+  return { s, ox: r.x + (r.w - VW * s) / 2, oy: r.y + (r.h - VH * s) / 2 };
+}
+const XS = (v, f) => f.ox + v * f.s;
+const YS = (v, f) => f.oy + v * f.s;
+
+// внешний контур колбы (замкнутый), скругления через arcTo — как в SVG
+function flaskPath(ctx, f) {
+  const c = CAP.r, R = FLOOR.r;
   ctx.beginPath();
-  ctx.moveTo(r.x + P[0][0] * r.w, r.y + P[0][1] * r.h);
-  for (let i = 1; i < P.length; i++)
-    ctx.lineTo(r.x + P[i][0] * r.w, r.y + P[i][1] * r.h);
+  ctx.moveTo(XS(CAP.x1, f), YS(CAP.y2, f));                       // низ бортика слева
+  ctx.lineTo(XS(CAP.x1, f), YS(CAP.y1 + c, f));
+  ctx.arcTo(XS(CAP.x1, f), YS(CAP.y1, f), XS(CAP.x1 + c, f), YS(CAP.y1, f), c * f.s);
+  ctx.lineTo(XS(CAP.x2 - c, f), YS(CAP.y1, f));
+  ctx.arcTo(XS(CAP.x2, f), YS(CAP.y1, f), XS(CAP.x2, f), YS(CAP.y2, f), c * f.s);
+  ctx.lineTo(XS(CAP.x2, f), YS(CAP.y2, f));
+  ctx.lineTo(XS(NECK.xr, f), YS(CAP.y2, f));                      // к правой стенке горла
+  ctx.lineTo(XS(NECK.xr, f), YS(NECK.yCone, f));                  // горло вниз
+  // конус вправо-вниз + правый нижний угол (arcTo сам доводит линию до касательной)
+  ctx.arcTo(XS(VOUT.rx, f), YS(FLOOR.y, f), XS(VOUT.lx + R, f), YS(FLOOR.y, f), R * f.s);
+  // дно + левый нижний угол (next — точка на конусе)
+  ctx.arcTo(XS(VOUT.lx, f), YS(FLOOR.y, f), XS(NECK.xl, f), YS(NECK.yCone, f), R * f.s);
+  ctx.lineTo(XS(NECK.xl, f), YS(NECK.yCone, f));                  // конус влево-вверх
+  ctx.lineTo(XS(NECK.xl, f), YS(CAP.y2, f));                      // горло вверх
+  ctx.lineTo(XS(CAP.x1, f), YS(CAP.y2, f));                       // к бортику
   ctx.closePath();
 }
 
-// полуширина стенки (в долях r.w) на высоте yy: конус от горла к дну
-function halfAt(yy, r, cx) {
-  const neckTop = r.y + .44 * r.h;
-  const tt = Math.max(0, Math.min(1, (yy - neckTop) / (r.y + .90 * r.h - neckTop)));
-  return (0.10 + 0.30 * tt) * r.w;
+// внутренняя полость; closeTop=true замыкает по-верху (для клипа и evenodd);
+// continuePath=true добавляет подпуть к текущему пути (для заливки стекла)
+function cavityPath(ctx, f, closeTop = false, continuePath = false) {
+  const R = CAV.r;
+  if (!continuePath) ctx.beginPath();
+  ctx.moveTo(XS(CAV.xl, f), YS(CAP.y2, f));                       // верх полости слева
+  ctx.lineTo(XS(CAV.xl, f), YS(CAV.yCone, f));
+  ctx.arcTo(XS(CAV.vLx, f), YS(CAV.yBot, f), XS(CAV.vLx + R, f), YS(CAV.yBot, f), R * f.s);
+  ctx.lineTo(XS(CAV.vRx - R, f), YS(CAV.yBot, f));                // внутреннее дно
+  ctx.arcTo(XS(CAV.vRx, f), YS(CAV.yBot, f), XS(CAV.xr, f), YS(CAV.yCone, f), R * f.s);
+  ctx.lineTo(XS(CAV.xr, f), YS(CAP.y2, f));                       // горло вверх
+  if (closeTop) ctx.closePath();
 }
 
-// --- колба: плоский 2D-стиль с неоном ---
+// --- колба: плоский 2D-стиль с неоном, три слоя ---
 function drawFlask2D(ctx, r, s) {
-  const cx = r.x + r.w / 2;
-  const bottom = r.y + 0.90 * r.h;
-  const topLiq = r.y + 0.44 * r.h; // выше жидкость визуально не растёт
+  const f = fit(r);
+  const k = f.s;                                    // масштаб svg → экран
+  const cx = XS((CAP.x1 + CAP.x2) / 2, f);          // 118 в viewBox
+  const botIn  = YS(CAV.yBot, f);                   // внутреннее дно
+  const botOut = YS(FLOOR.y, f);
+  const topLiq = YS(CAP.y2, f);                     // жидкость растёт до горла
   const t = s.t;
-  const win = s.outcome === 'win';
+  const win  = s.outcome === 'win';
   const over = s.outcome === 'overflow';
 
   // ===== ВЗРЫВ: стекло скрыто, вспышка и разлёт осколков =====
   if (s.outcome === 'explode') {
-    const k = s.outT;
-    const flash = Math.exp(-k * 9);
+    const kk = s.outT;
+    const flash = Math.exp(-kk * 9);
     if (flash > .02) {
-      const g = ctx.createRadialGradient(cx, r.y + r.h * .5, 0, cx, r.y + r.h * .5, r.w * 1.1);
+      const g = ctx.createRadialGradient(cx, botOut - r.h * .3, 0, cx, botOut - r.h * .3, r.w * 1.1);
       g.addColorStop(0, 'rgba(255,235,170,.95)');
       g.addColorStop(1, 'rgba(255,220,140,0)');
       ctx.globalAlpha = flash * .9;
@@ -187,14 +256,14 @@ function drawFlask2D(ctx, r, s) {
       ctx.fillRect(r.x - r.w, r.y, r.w * 3, r.h);
       ctx.globalAlpha = 1;
     }
-    const fade = Math.max(0, 1 - Math.max(0, (k - .6) / .6));
+    const fade = Math.max(0, 1 - Math.max(0, (kk - .6) / .6));
     for (let i = 0; i < 9; i++) {
-      const a = i * 2.39996 + .7; // золотой угол: осколки не летят в лоб
+      const a = i * 2.39996 + .7;
       const dirX = Math.cos(a), dirY = Math.sin(a) * .75 + .35;
-      const R = r.w * (.05 + k * (.9 + .4 * ((a * 7.31) % 1)));
+      const R = r.w * (.05 + kk * (.9 + .4 * ((a * 7.31) % 1)));
       const x = cx + dirX * R;
-      const y = r.y + r.h * .5 + dirY * R + 2.4 * k * k * r.h * .25; // гравитация
-      const an = k * 5 + a * 4;
+      const y = botOut - r.h * .3 + dirY * R + 2.4 * kk * kk * r.h * .25;
+      const an = kk * 5 + a * 4;
       const size = r.w * (.04 + .025 * ((a * 13.7) % 1));
       ctx.save();
       ctx.globalAlpha = fade * .85;
@@ -207,18 +276,18 @@ function drawFlask2D(ctx, r, s) {
       ctx.fill();
       ctx.restore();
     }
-    return; // стекла больше нет
+    return;
   }
 
-  const wob = s.shake * Math.sin(s.t * 40) * 3; // тряска после налива
+  const wob = s.shake * Math.sin(s.t * 40) * 3;
 
   // ===== сияние-лужица под дном =====
-  const gg = ctx.createRadialGradient(cx, bottom, 0, cx, bottom, r.w * .55);
+  const gg = ctx.createRadialGradient(cx, botOut, 0, cx, botOut, r.w * .55);
   gg.addColorStop(0, css(WALL, win ? .30 : .16));
   gg.addColorStop(1, css(WALL, 0));
   ctx.fillStyle = gg;
   ctx.beginPath();
-  ctx.ellipse(cx, bottom + 4, r.w * .48, r.h * .07, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx, botOut + 4, r.w * .48, r.h * .07, 0, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.save();
@@ -227,31 +296,36 @@ function drawFlask2D(ctx, r, s) {
   // ===== победа: ореол вокруг стекла =====
   if (win) {
     ctx.save();
-    flaskPath(ctx, r);
+    flaskPath(ctx, f);
     ctx.strokeStyle = css(WALL, .22 + .10 * Math.sin(t * 5));
     ctx.lineWidth = 8;
     ctx.stroke();
     ctx.restore();
   }
 
-  // ===== стенка: толстая неоновая линия со свечением =====
-  flaskPath(ctx, r);
+  // ===== СЛОЙ 1: стекло — заливка между внешним и внутренним контуром =====
+  flaskPath(ctx, f);
+  cavityPath(ctx, f, true, true);        // второй подпуть того же пути для evenodd
+  ctx.fillStyle = css(WALL, .07);
+  ctx.fill('evenodd');
+
+  // ===== СЛОЙ 1: неоновый внешний штрих =====
+  flaskPath(ctx, f);
   ctx.strokeStyle = css(WALL);
-  ctx.lineWidth = 3;
+  ctx.lineWidth = Math.max(1.5, 3 * k);
   ctx.lineJoin = 'round';
   ctx.shadowColor = 'rgba(198,255,51,.8)';
   ctx.shadowBlur = win ? 18 : 10;
   ctx.stroke();
   ctx.shadowBlur = 0;
 
-  // ===== горловина: эллипс сверху =====
-  ctx.beginPath();
-  ctx.ellipse(r.x + .50 * r.w, r.y + .14 * r.h, .10 * r.w, .022 * r.h, 0, 0, Math.PI * 2);
-  ctx.strokeStyle = css(WALL);
-  ctx.lineWidth = 2.5;
+  // ===== СЛОЙ 2: внутренняя стенка =====
+  cavityPath(ctx, f, false);
+  ctx.strokeStyle = css(WALL, .35);
+  ctx.lineWidth = Math.max(1, 1.5 * k);
   ctx.stroke();
 
-  // ===== шкала на правой стенке =====
+  // ===== шкала на внутренней стенке =====
   ctx.strokeStyle = css(WALL, .55);
   ctx.fillStyle = css(WALL, .55);
   ctx.lineWidth = 1;
@@ -259,50 +333,55 @@ function drawFlask2D(ctx, r, s) {
   ctx.textAlign = 'right';
   for (let i = 1; i <= 4; i++) {
     const frac = i / 5;                       // 20 / 40 / 60 / 80 %
-    const yy = bottom - (bottom - topLiq) * frac;
-    const half = halfAt(yy, r, cx);
-    const len = (i % 2 === 0) ? 10 : 6;       // каждый второй тик длинный
+    const ySvg = CAV.yBot - (CAV.yBot - CAV.yCone) * frac;
+    const yy = YS(ySvg, f);
+    const xw = XS(innerXR(ySvg), f);
+    const len = (i % 2 === 0) ? 10 : 6;
     ctx.beginPath();
-    ctx.moveTo(cx + half - len, yy);
-    ctx.lineTo(cx + half - 2, yy);
+    ctx.moveTo(xw - len, yy);
+    ctx.lineTo(xw - 2, yy);
     ctx.stroke();
-    if (i % 2 === 0) ctx.fillText(String(i * 20), cx + half - len - 4, yy + 3);
+    if (i % 2 === 0) ctx.fillText(String(i * 20), xw - len - 4, yy + 3);
   }
   ctx.textAlign = 'left';
 
-  // ===== жидкость с волной =====
+  // ===== СЛОЙ 3: жидкость — клип по внутренней полости =====
   const level01 = Math.min(1, s.level / 100);
-  const surf = bottom - (bottom - topLiq) * level01 + Math.sin(t * 3) * 2;
+  const surf = botIn - (botIn - topLiq) * level01 + Math.sin(t * 3) * 2;
 
   ctx.save();
-  flaskPath(ctx, r);
+  cavityPath(ctx, f, true);
   ctx.clip();
 
   // тело жидкости
   ctx.beginPath();
-  ctx.moveTo(r.x, surf);
+  const xlS = XS(innerXL(CAV.yBot), f);
+  const xrS = XS(innerXR(CAV.yBot), f);
+  ctx.moveTo(xlS, surf);
   for (let px = 0; px <= r.w; px += 6)
     ctx.lineTo(r.x + px, surf + Math.sin(px * 0.09 + t * 5) * 2);
-  ctx.lineTo(r.x + r.w, bottom);
-  ctx.lineTo(r.x, bottom);
+  ctx.lineTo(xrS, botIn);
+  ctx.lineTo(xlS, botIn);
   ctx.closePath();
   ctx.fillStyle = css(s.color, .55);
   ctx.fill();
 
   // осадок: светящийся слой у дна
-  const sg = ctx.createLinearGradient(0, bottom - r.h * .18, 0, bottom);
+  const sg = ctx.createLinearGradient(0, botIn - r.h * .18, 0, botIn);
   sg.addColorStop(0, 'rgba(198,255,51,0)');
   sg.addColorStop(1, css(WALL, .35));
   ctx.fillStyle = sg;
-  ctx.fillRect(r.x, bottom - r.h * .18, r.w, r.h * .18);
+  ctx.fillRect(r.x, botIn - r.h * .18, r.w, r.h * .18);
 
-  // пузырьки: всегда видны, с зелёными ободками и разного размера
+  // пузырьки
   const bubBoost = .6 + .4 * Math.min(1, s.shake * 2) + (win ? .4 : 0);
-  const span = Math.max(1, bottom - surf + 10);
+  const span = Math.max(1, botIn - surf + 10);
   for (let i = 0; i < 14; i++) {
     const speed = 18 + (i % 5) * 9;
-    const by = bottom - ((t * speed + i * 37.7) % span);
-    const bx = cx + Math.sin(i * 2.3 + t * 1.2 + i) * r.w * .26 * (i % 2 ? 1 : .6);
+    const by = botIn - ((t * speed + i * 37.7) % span);
+    const bySvg = (by - f.oy) / f.s;
+    const half = (innerXR(bySvg) - innerXL(bySvg)) / 2 * f.s;
+    const bx = cx + Math.sin(i * 2.3 + t * 1.2 + i) * half * .7;
     const br = 2 + (i % 4) * 1.6;
     const a = Math.min(1, (.5 + .3 * Math.sin(t * 3 + i)) * bubBoost);
     ctx.beginPath();
@@ -320,11 +399,10 @@ function drawFlask2D(ctx, r, s) {
     ctx.fillRect(r.x, r.y, r.w, r.h);
   }
 
-  // ===== ПЕНА: заливает всё выше поверхности =====
+  // ===== ПЕНА: заливает всё выше поверхности (внутри) =====
   if (over) {
     ctx.fillStyle = 'rgba(240,255,235,.92)';
     ctx.fillRect(r.x, surf - r.h * .45, r.w, r.h * .5);
-    // пузыри в пене
     for (let i = 0; i < 8; i++) {
       const bx = cx + Math.sin(i * 2.3 + t * 3) * r.w * .3;
       const by = surf - (i % 4) * r.h * .05 - Math.sin(t * 2 + i) * 4;
@@ -339,27 +417,26 @@ function drawFlask2D(ctx, r, s) {
 
   ctx.restore();
 
-  // ===== ПЕНА: купол над горлом и струи по внешним стенкам =====
+  // ===== ПЕНА: купол над бортиком и струи по внешним стенкам =====
   if (over) {
-    const spill = Math.min(s.outT, 1.4) / 1.4; // 0..1
+    const spill = Math.min(s.outT, 1.4) / 1.4;
     const spillLen = spill * r.h * .55;
     ctx.fillStyle = 'rgba(240,255,235,.9)';
-    // купол над горлом
     for (let i = 0; i < 7; i++) {
       const bx = cx + (i - 3) * r.w * .045;
-      const by = r.y + .14 * r.h - 4 - Math.sin(t * 4 + i) * 3;
+      const by = YS(CAP.y1, f) - 4 - Math.sin(t * 4 + i) * 3;
       ctx.beginPath();
       ctx.arc(bx, by, 5 + (i % 3) * 2, 0, Math.PI * 2);
       ctx.fill();
     }
-    // струи по обеим внешним стенкам
     [-1, 1].forEach(sgn => {
-      for (let k = 0; k < 6; k++) {
-        const yy = r.y + .15 * r.h + k * (spillLen / 6) + Math.sin(t * 4 + k * 1.3) * 3;
-        if (yy > r.y + .15 * r.h + spillLen) break;
-        const wx = cx + sgn * halfAt(yy, r, cx);
+      for (let kk = 0; kk < 6; kk++) {
+        const ySvg = NECK.yCone + kk * (spillLen / 6 / f.s) + Math.sin(t * 4 + kk * 1.3) * 3 / f.s;
+        const yy = YS(ySvg, f);
+        if (yy > YS(NECK.yCone, f) + spillLen) break;
+        const wx = XS(sgn < 0 ? outerXL(ySvg) : outerXR(ySvg), f);
         ctx.beginPath();
-        ctx.arc(wx + sgn * 2 + Math.sin(t * 3 + k) * 3, yy, 4 + (k % 3) * 2, 0, Math.PI * 2);
+        ctx.arc(wx + sgn * 2 + Math.sin(t * 3 + kk) * 3, yy, 4 + (kk % 3) * 2, 0, Math.PI * 2);
         ctx.fill();
       }
     });
@@ -372,7 +449,7 @@ function drawFlask2D(ctx, r, s) {
       const rr = .34 + .06 * Math.sin(i * 2.3);
       const sx = cx + Math.cos(a) * rr * r.w;
       const sy = r.y + r.h * .5 + Math.sin(a) * rr * r.h * .9;
-      const tw = Math.pow(Math.max(0, Math.sin(t * 5 + i * 1.7)), 24); // вспыхивают редко
+      const tw = Math.pow(Math.max(0, Math.sin(t * 5 + i * 1.7)), 24);
       if (tw < .05) continue;
       ctx.save();
       ctx.globalAlpha = tw;
@@ -393,8 +470,8 @@ function drawFlask2D(ctx, r, s) {
     ctx.strokeStyle = 'rgba(255,90,60,.75)';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.moveTo(r.x + .06 * r.w, topLiq);
-    ctx.lineTo(r.x + .94 * r.w, topLiq);
+    ctx.moveTo(XS(innerXL(CAV.yCone) + 6, f), topLiq);
+    ctx.lineTo(XS(innerXR(CAV.yCone) - 6, f), topLiq);
     ctx.stroke();
     ctx.setLineDash([]);
   }
@@ -403,9 +480,52 @@ function drawFlask2D(ctx, r, s) {
   ctx.fillStyle = css(WALL, .9);
   ctx.font = '12px monospace';
   ctx.textAlign = 'center';
-  ctx.fillText(`${Math.round(s.level)}%`, cx, bottom + 16);
+  ctx.fillText(`${Math.round(s.level)}%`, cx, botOut + 16);
   ctx.textAlign = 'left';
 
+  ctx.restore();
+}
+
+// ===== значок бутылки для витрины (main.js) =====
+// Та же геометрия, что и в арене: внешний контур, полость, уровень жидкости.
+export function drawBottleIcon(ctx, x, y, size, level = 30) {
+  const h = size * VH / VW;
+  const f = fit({ x, y, w: size, h });
+  const k = f.s;
+  const cx = XS(118, f);
+  const botIn = YS(CAV.yBot, f);
+  const topLiq = YS(CAP.y2, f);
+
+  // стекло между контурами
+  flaskPath(ctx, f);
+  cavityPath(ctx, f, true, true);
+  ctx.fillStyle = css(WALL, .07);
+  ctx.fill('evenodd');
+  // внешний неоновый контур
+  flaskPath(ctx, f);
+  ctx.strokeStyle = css(WALL);
+  ctx.lineWidth = Math.max(1.2, 2.6 * k);
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+  // внутренняя стенка
+  cavityPath(ctx, f, false);
+  ctx.strokeStyle = css(WALL, .35);
+  ctx.lineWidth = Math.max(.8, 1.2 * k);
+  ctx.stroke();
+  // жидкость
+  const level01 = Math.min(1, level / 100);
+  const surf = botIn - (botIn - topLiq) * level01;
+  ctx.save();
+  cavityPath(ctx, f, true);
+  ctx.clip();
+  ctx.fillStyle = css([70, 100, 130], .55);
+  ctx.beginPath();
+  ctx.moveTo(XS(innerXL(CAV.yBot), f), surf);
+  ctx.lineTo(XS(innerXR(CAV.yBot), f), surf);
+  ctx.lineTo(XS(innerXR(CAV.yBot), f), botIn);
+  ctx.lineTo(XS(innerXL(CAV.yBot), f), botIn);
+  ctx.closePath();
+  ctx.fill();
   ctx.restore();
 }
 

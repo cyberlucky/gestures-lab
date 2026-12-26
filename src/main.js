@@ -5,7 +5,7 @@ import { startPointer } from './input-pointer.js';
 import './gestures.js'; // сам подписывается на кнопки при импорте
 import { taskById } from './tasks/index.js';
 import { wrapText } from './tasks/utils.js';
-import { hideFlaskOverlay } from './tasks/challenges/flask.js';
+import { hideFlaskOverlay, drawBottleIcon } from './tasks/challenges/flask.js';
 
 const canvas = document.getElementById('lab');
 const ctx = canvas.getContext('2d');
@@ -35,6 +35,7 @@ const TILES = [
   { id: 'sector', title: 'сектор' },
   { id: 'dual',   title: 'два клика' },
   { id: 'flask',  title: 'мини-игра flask' },
+  { id: 'next',   title: 'следующая мини-игра' },
 ];
 
 const app = {
@@ -50,19 +51,22 @@ const app = {
 
 // ---- навигация по витрине: крестовина ----
 const NAV = { Up: [0, -1], Down: [0, 1], Left: [-1, 0], Right: [1, 0] };
-const GRID = [ // порядок обхода: ring, arc, sector, dual, flask
-  ['ring', 'arc'],
+const GRID = [ // flask слева, сетка 2x2 в центре, «?» справа
+  ['flask', 'ring', 'arc', 'next'],
   ['sector', 'dual'],
-  ['flask']
 ];
 
 function moveSelection(dx, dy) {
   if (app.phase !== 'showcase' || app.anim) return;
-  if (!app.hover) { app.hover = 'ring'; return; }
-  const cur = TILES.findIndex(t => t.id === app.hover);
-  const col = cur % 2, row = Math.floor(cur / 2);
-  const nr = Math.max(0, Math.min(GRID.length - 1, row + dy));
-  const nc = Math.max(0, Math.min(GRID[nr].length - 1, col + dx));
+  if (!app.hover) { app.hover = 'flask'; return; }
+  let r = -1, c = -1;
+  for (let i = 0; i < GRID.length; i++) {
+    const j = GRID[i].indexOf(app.hover);
+    if (j !== -1) { r = i; c = j; break; }
+  }
+  if (r === -1) return;
+  const nr = Math.max(0, Math.min(GRID.length - 1, r + dy));
+  const nc = Math.max(0, Math.min(GRID[nr].length - 1, c + dx));
   app.hover = GRID[nr][nc];
 }
 
@@ -74,14 +78,16 @@ const inRect = (p, r) =>
   p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
 
 function tileRects() {
-  const s = Math.min(W, H) * .26, g = s * .38;
+  const s = Math.min(H*.26, W*.17), g = s * .34;
+  const S = s * 1.18;                      // боковые тайлы (flask и «?») крупнее сетки
   const gx = W/2 - s - g/2, gy = H/2 - s - g/2;
   return {
-    ring:   { x: gx,     y: gy,     w: s, h: s },
-    arc:    { x: gx+s+g, y: gy,     w: s, h: s },
-    sector: { x: gx,     y: gy+s+g, w: s, h: s },
-    dual:   { x: gx+s+g, y: gy+s+g, w: s, h: s },
-    flask:  { x: W/2 - s/2, y: gy + 2*(s+g), w: s, h: s },
+    flask:  { x: gx - g - S,     y: H/2 - S/2,   w: S, h: S },
+    ring:   { x: gx,             y: gy,          w: s, h: s },
+    arc:    { x: gx+s+g,         y: gy,          w: s, h: s },
+    sector: { x: gx,             y: gy+s+g,      w: s, h: s },
+    dual:   { x: gx+s+g,         y: gy+s+g,      w: s, h: s },
+    next:   { x: gx+2*(s+g),     y: H/2 - S/2,   w: S, h: S },
   };
 }
 const arenaRect = () => {
@@ -99,6 +105,7 @@ function morph(to, dur, onDone) {
   app.anim = { from: { ...app.rect }, to, t: 0, dur, onDone };
 }
 function select(id) {
+  if (id === 'next') return; // заглушка: следующая мини-игра ещё в работе
   app.sel = id;
   app.rect = { ...tileRects()[id] };
   app.phase = 'armed';
@@ -251,28 +258,25 @@ const Preview = {
         wedge(cx, cy, r, -Math.PI/2 - half, -Math.PI/2 + half); ctx.fill();
         ctx.fillStyle = LIME; dot(cx, cy, 3);
     } else if (id === 'flask') {
-        const t = now, fy = q.y + q.h * .9;
-        ctx.strokeStyle = MID; ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(q.x + q.w*.38, q.y + q.h*.18);
-        ctx.lineTo(q.x + q.w*.38, q.y + q.h*.44);
-        ctx.lineTo(q.x + q.w*.18, fy);
-        ctx.lineTo(q.x + q.w*.82, fy);
-        ctx.lineTo(q.x + q.w*.62, q.y + q.h*.44);
-        ctx.lineTo(q.x + q.w*.62, q.y + q.h*.18);
-        ctx.stroke();
-        // уровень «дышит», поверхность волнуется
-        const lvl = .5 + .25 * Math.sin(t * 1.2);
-        const top = fy - (fy - (q.y + q.h*.44)) * lvl;
-        ctx.fillStyle = 'rgba(198,255,51,.25)';
-        ctx.beginPath();
-        ctx.moveTo(q.x + q.w*.20, top);
-        for (let px = 0; px <= q.w * .6; px += 4)
-          ctx.lineTo(q.x + q.w*.20 + px, top + Math.sin(px * .2 + t * 4) * 1.5);
-        ctx.lineTo(q.x + q.w*.80, fy);
-        ctx.lineTo(q.x + q.w*.20, fy);
-        ctx.closePath();
-        ctx.fill();
+      // рендер ровно тем же кодом, что и в арене: flask.js → drawBottleIcon
+      // (геометрия из chemicalBottle.svg, стенки WALL_T, жидкость клипается в полость)
+      const size = q.w * .58;
+      const h = size * 321 / 236;
+      const x = q.x + (q.w - size) / 2;
+      const y = q.y + (q.h - h) / 2 - q.h * .04;
+      const lvl = 42 + 14 * Math.sin(now * 1.2);   // уровень «дышит»
+      drawBottleIcon(ctx, x, y, size, lvl, now);
+    } else if (id === 'next') {
+      // пульсирующий знак вопроса — будущая мини-игра
+      const p = .5 + .5 * Math.sin(now * 2.2);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = `600 ${Math.round(q.w * .34)}px monospace`;
+      ctx.fillStyle = `rgba(198,255,51,${(.30 + .35 * p).toFixed(3)})`;
+      ctx.fillText('?', q.x + q.w / 2, q.y + q.h / 2);
+      ctx.fillStyle = `rgba(198,255,51,${(.15 + .2 * p).toFixed(3)})`;
+      ctx.font = '11px monospace';
+      ctx.fillText('скоро', q.x + q.w / 2, q.y + q.h * .78);
+      ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
     } else if (id === 'dual') {
       // две точки-цели, пульсируют по очереди
       const off = q.w * .22;
@@ -319,6 +323,11 @@ function drawShowcase() {
     ctx.fillStyle = hov ? LIME : MID;
     ctx.font = '12px monospace'; ctx.textAlign = 'center';
     ctx.fillText(t.title, q.x + q.w / 2, q.y + q.h + 20);
+    if (t.id === 'flask') {
+      ctx.font = '10px monospace';
+      ctx.fillStyle = 'rgba(198,255,51,.35)';
+      ctx.fillText('в процессе', q.x + q.w / 2, q.y + q.h + 34);
+    }
     ctx.textAlign = 'left';
   }
 }
