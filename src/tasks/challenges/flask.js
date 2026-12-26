@@ -128,16 +128,27 @@ export const flask = {
   draw(ctx, rect, s) {
     ensure(s);
     const pad = 8;
-    const flaskW = rect.w * 0.30;
-    const subRect = {
-      x: rect.x + flaskW + pad,
-      y: rect.y + rect.h * 0.12,
-      w: rect.w - flaskW - pad * 2,
-      h: rect.h * 0.74,
-    };
+    const baseW = rect.w * 0.30;
 
-    drawFlask2D(ctx, { x: rect.x, y: rect.y, w: flaskW, h: rect.h }, s);
-    if (s.sub) {
+    // КОНЕЧНАЯ ФАЗА: колба плавно уезжает в центр арены и слегка вырастает.
+    // ease-out cubic — быстрый старт, мягкая посадка. В 'explode' стекло скрыто
+    // вспышкой и осколками, поэтому позицию не трогаем: пусть бахает на месте.
+    const fin = (s.outcome === 'win' || s.outcome === 'overflow')
+      ? Math.min(1, s.outT / 0.9)
+      : 0;
+    const ease = 1 - Math.pow(1 - fin, 3);
+    const fw = lerp(baseW, rect.w * 0.34, ease);
+    const fx = lerp(rect.x, rect.x + (rect.w - fw) / 2, ease);
+
+    drawFlask2D(ctx, { x: fx, y: rect.y, w: fw, h: rect.h }, s);
+
+    if (s.sub && !s.outcome) {
+      const subRect = {
+        x: rect.x + baseW + pad,
+        y: rect.y + rect.h * 0.12,
+        w: rect.w - baseW - pad * 2,
+        h: rect.h * 0.74,
+      };
       s.steps[s.idx].task.draw(ctx, subRect, s.sub);
       ctx.font = '12px monospace';
       ctx.fillStyle = 'rgba(198,255,51,.8)';
