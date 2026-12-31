@@ -4,6 +4,7 @@
 // Из flask_v10: три пробирки RGB-реагентов — активная льёт в колбу, цвет смешивается объёмно.
 // Выбор целей: конфорка → колба → R → G → B, «A» по центру объекта, после нажатия исчезает.
 // Наливание в горячую колбу даёт всплеск; пустая колба на огне накаляется — стекло трескается.
+// Вау-пакет: цветные пузыри с колечками лопания, пена ярче, пар, вихрь и тряска колбы, взрыв стекла.
 // Песочница: deadline = Infinity — общий автопровал витрины колбу не гасит.
 
 import { events as bus } from '../../event-system.js';
@@ -12,13 +13,15 @@ const WALL = [198, 255, 51];         // неоновая стенка в сти�
 const LIME = '198,255,51';           // то же цветовое ядро строкой (для контроллера v9)
 const BLUE = '90,170,255';           // пламя газа
 const HEAT_STICK = 55;               // с этого нагрева пузырьки начинают липнуть пеной
-const FOAM_MAX = 22;                 // сколько пенных пузырей держим у горла
+const FOAM_MAX = 34;                 // сколько пенных пузырей держим у горла
 const POUR_RATE = 9;                 // скорость наливания, %/с
 const CRACK_AT = [55, 75, 90];       // пороги накала стекла: трещины
+const STEAM_RATE = 7;                // густота пара над кипящей колбой
+const EXPLODE_AT = 100;              // накал стекла: взрыв
+const SHATTER_HOT = 65;              // налив холодного в раскалённое стекло — взрыв
 
 // порядок выбора: конфорка → колба → R → G → B (листается по кругу)
 const TARGETS = ['burner', 'flask', 'tube0', 'tube1', 'tube2'];
-
 const TAU = Math.PI * 2;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const clamp01 = v => clamp(v, 0, 1);
@@ -26,7 +29,6 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const mix = (c1, c2, t) =>
   [lerp(c1[0], c2[0], t), lerp(c1[1], c2[1], t), lerp(c1[2], c2[2], t)].map(Math.round);
 const css = (c, a = 1) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
-
 /* ============================================================
    ГЕЙМПАД: flask слушает шину напрямую (витрина координаты в press
    не передаёт, поэтому события стика и кнопок приходят отсюда).
@@ -41,7 +43,7 @@ bus.on('stick:moved', ({ x, y }) => {
   live.stickX = clamp(x, -1, 1);
   live.stickY = clamp(y, -1, 1);
   live.lastStickT = live.t;
-  if (live.active === 'burner') return;      // стик занят температурой, выбор не трогаем
+  if (live.active) return;      // стик занят активной целью: конфорка, колба, налив
   // флик по вертикали: один шаг выбора за движение от нейтрали
   if (Math.abs(y) > .55 && !live.flick) {
     live.flick = true;
@@ -54,6 +56,7 @@ bus.on('stick:moved', ({ x, y }) => {
 
 bus.on('button:pressed', (b) => {
   if (!live) return;
+  if (live.boomed) { if (b.name === 'A') restartFlask(live); return; }   // после взрыва A — рестарт
   if (b.name === 'A' && live.sel) live.active = live.active === live.sel ? null : live.sel;
   // крестовина листает цели только пока ни одна не активна
   else if (!live.active && (b.name === 'Up' || b.name === 'Down')) {
@@ -72,6 +75,7 @@ bus.on('pointer:down', (p) => {
   };
   const ui = live.ui || {};
   const near = (z, k) => z && ((pt.x - z.cx) ** 2 + (pt.y - z.cy) ** 2) <= (z.r * k) ** 2;
+  if (live.boomed) { restartFlask(live); return; }   // после взрыва клик = рестарт
 
   if (near(ui.aBtn, 1.4)) {
     if (live.sel) live.active = live.active === live.sel ? null : live.sel;
@@ -124,6 +128,11 @@ function makeState(now) {
     heat: 0,            // входящий нагрев колбы (сглаженный, 0..100)
     bubbles: [],        // пузырьки в svg-координатах полости
     foam: [],           // пена у горлышка
+    steam: [],          // пар над кипящей колбой
+    rings: [],          // колечки лопнувших пузырьков
+    vortex: [],         // завихрение при встряхивании
+    shards: null,       // осколки взрыва
+    boomed: false, boomT: 0,
     tubes: [            // пробирки RGB-реагентов справа
       { lvl: 60, col: [255, 59, 48],  hit: null },   // красный
       { lvl: 60, col: [48, 209, 88],  hit: null },   // зелёный
@@ -168,6 +177,7 @@ function stepScene(s, dt) {
   if (s.active && s.active.startsWith('tube')) {
     const tb = s.tubes[+s.active.slice(4)];
     if (tb && tb.lvl > 0 && s.level < 100) {
+      if (s.glassHeat >= SHATTER_HOT) s.glassHeat = EXPLODE_AT;  // холодное в раскалённое стекло
       const got = Math.min(POUR_RATE * dt, tb.lvl, 100 - s.level);
       const k = got / (s.level + got);          // вес налитого в новом объёме
       s.color = mix(s.color, tb.col, k);
@@ -187,8 +197,33 @@ function stepScene(s, dt) {
     s.glassHeat = Math.max(0, s.glassHeat - dt * 1.2);  // стекло остывает неохотно
   }
 
-  s.shake = Math.max(0, s.shake - dt * 2);
+  // встряхивание: активная колба, стик качает — копится тряска, плещется вихрь
+  if (s.active === 'flask') {
+    const sw = Math.min(1, Math.abs(s.stickX) + Math.abs(s.stickY) * .4);
+    s.shake = Math.min(1.5, s.shake + sw * dt * 3.4);
+    if (sw < .1) s.shake = Math.max(0, s.shake - dt * 2);
+    s.splash = Math.max(s.splash, Math.min(1, s.shake * .75));
+    if (s.shake > .25 && s.level > 2)
+      for (let i = 0, n = Math.round(s.shake * 60 * dt); i < n; i++) spawnVortex(s);
+  } else {
+    s.shake = Math.max(0, s.shake - dt * 2);
+  }
 
+  // взрыв: стекло не выдержало накала — осколки, вспышка, рестарт по A
+  if (s.glassHeat >= EXPLODE_AT && !s.boomed) {
+    s.boomed = true;
+    s.boomT = 0;
+    s.shards = makeShards();
+    s.bubbles.length = 0; s.foam.length = 0; s.steam.length = 0;
+  }
+  if (s.boomed) {
+    s.boomT += dt;
+    s.active = null;                 // активных режимов после взрыва нет — только рестарт
+  }
+
+  stepSteam(s, dt);
+  stepRings(s, dt);
+  stepVortex(s, dt);
   stepBubbles(s, dt);
 }
 
@@ -203,7 +238,7 @@ function drawScene(ctx, rect, s) {
   s.ui.flask = { x: flaskRect.x, y: flaskRect.y, w: flaskRect.w, h: flaskRect.h };
   drawFlask2D(ctx, flaskRect, s);
   // «А» в центре колбы; после нажатия исчезает — «вы вошли в режим управления»
-  if (s.sel === 'flask' && s.active !== 'flask')
+  if (s.sel === 'flask' && s.active !== 'flask' && !s.boomed)
     drawAPrompt(ctx, flaskRect.x + flaskRect.w / 2, flaskRect.y + flaskRect.h * .45, 10, s, false);
   drawUnderFlask(ctx, flaskRect, rect, s);
   drawTubes(ctx, { x: rect.x + PAD, y: rect.y, w: rect.w - PAD, h: rect.h }, s);
@@ -220,13 +255,14 @@ function ySurfSvg(s) {
 }
 
 function stepBubbles(s, dt) {
+  if (s.boomed) { s.bubbles.length = 0; s.foam.length = 0; return; }
   const surf = ySurfSvg(s);
   const heat = s.heat;
 
   // спавн: редкий в холоде, густой на огне, прибавка от встряхивания
   s.spawnAcc += dt * (1.2 + heat * 0.22 + Math.min(1, s.shake) * 6 + s.splash * 3);
   s.spawnAcc = s.level <= 2 ? 0 : Math.min(s.spawnAcc, 5);   // пустая колба пузырей не рожает
-  while (s.spawnAcc >= 1 && s.bubbles.length < 70) {
+  while (s.spawnAcc >= 1 && s.bubbles.length < 90) {
     s.spawnAcc -= 1;
     const y = CAV.yBot - 3 - Math.random() * 10;
     const xl = innerXL(y), xr = innerXR(y);
@@ -245,16 +281,17 @@ function stepBubbles(s, dt) {
     const b = s.bubbles[i];
     b.y -= b.vy * dt;
     if (b.y <= surf + 2) {
+      s.rings.push({ x: b.x, y: surf, r: b.r * 1.2, a: .55 });   // колечко на месте лопания
       // у поверхности: в горячей колбе у горлышка часть пузырьков садится пеной
-      if (s.splash > .05 && s.foam.length < FOAM_MAX && Math.random() < .5 * s.splash) {
-        s.foam.push({ x: b.x, y: Math.max(surf - 2, CAP.y2 + 4), r: b.r + 1.2, ttl: 2 + Math.random() * 2 });
+      if (s.splash > .05 && s.foam.length < FOAM_MAX && Math.random() < .85 * s.splash) {
+        s.foam.push({ x: b.x, y: Math.max(surf - 2, CAP.y2 + 4), r: b.r + 1.2, ttl: 3 + Math.random() * 3 });
       }
-      if (heat > HEAT_STICK && neckOpen && s.foam.length < FOAM_MAX && Math.random() < 0.35) {
+      if (heat > HEAT_STICK && neckOpen && s.foam.length < FOAM_MAX && Math.random() < 0.7) {
         s.foam.push({
           x: b.x,
           y: Math.max(surf - 2, CAP.y2 + 4),
           r: b.r + 1.2,
-          ttl: 3 + Math.random() * 3,
+          ttl: 4 + Math.random() * 4,
         });
       }
       s.bubbles.splice(i, 1);   // «уничтожается наверху» — условие сработало
@@ -290,6 +327,154 @@ function makeCrack() {
     pts.push([x, y]);
   }
   return pts;
+}
+
+/* ============================================================
+   ВАУ-ПАКЕТ: рестарт, взрыв, пар, колечки лопания, вихрь
+   ============================================================ */
+// рестарт после взрыва: чистая колба, полные пробирки
+function restartFlask(s) {
+  s.level = 0;
+  s.color = [70, 100, 130];
+  s.glassHeat = 0;
+  s.cracks.length = 0;
+  s.boomed = false; s.boomT = 0; s.shards = null;
+  s.splash = 0; s.shake = 0;
+  s.bubbles.length = 0; s.foam.length = 0;
+  s.steam.length = 0; s.rings.length = 0; s.vortex.length = 0;
+  for (const tb of s.tubes) tb.lvl = 60;
+  s.active = null; s.sel = 'burner';
+}
+
+// осколки взрыва: разлетающиеся искры-линии из центра колбы
+function makeShards() {
+  const shards = [];
+  for (let i = 0; i < 14; i++) {
+    shards.push({
+      ang: (i / 14) * TAU + (Math.random() - .5) * .4,
+      spd: 90 + Math.random() * 90,
+      len: 8 + Math.random() * 16,
+    });
+  }
+  return { cx: 118, cy: (CAP.y2 + CAV.yBot) / 2, shards };
+}
+
+function drawBoom(ctx, r, f, s) {
+  const t = s.boomT;
+  const flash = Math.max(0, 1 - t * 2.2);          // вспышка затухает за полсекунды
+  if (flash > 0) {
+    ctx.fillStyle = `rgba(255,240,210,${(flash * .55).toFixed(3)})`;
+    ctx.fillRect(r.x - 12, r.y - 12, r.w + 24, r.h + 24);
+  }
+  if (s.shards) {
+    ctx.strokeStyle = `rgba(255,${Math.round(200 - 80 * clamp01(t))},80,${Math.max(0, .9 - t * .9).toFixed(2)})`;
+    ctx.lineWidth = 1.6;
+    for (const sh of s.shards.shards) {
+      const d = t * sh.spd;
+      ctx.beginPath();
+      ctx.moveTo(XS(s.shards.cx + Math.cos(sh.ang) * d, f), YS(s.shards.cy + Math.sin(sh.ang) * d, f));
+      ctx.lineTo(XS(s.shards.cx + Math.cos(sh.ang) * (d + sh.len), f), YS(s.shards.cy + Math.sin(sh.ang) * (d + sh.len), f));
+      ctx.stroke();
+    }
+  }
+  const a = .6 + .4 * Math.sin(s.t * 5);
+  ctx.fillStyle = `rgba(255,120,70,${a.toFixed(2)})`;
+  ctx.font = `bold ${Math.round(r.w * .16)}px monospace`;
+  ctx.textAlign = 'center';
+  ctx.fillText('BOOM', r.x + r.w / 2, r.y + r.h * .45);
+  ctx.fillStyle = `rgba(${LIME},${(.5 + .4 * Math.sin(s.t * 3)).toFixed(2)})`;
+  ctx.font = `${Math.max(9, Math.round(r.w * .06))}px monospace`;
+  ctx.fillText('A — заново', r.x + r.w / 2, r.y + r.h * .56);
+  ctx.textAlign = 'left';
+}
+
+// завихрение: частицы кружат по эллипсу в толще жидкости, радиус растёт — вихрь рассеивается
+function spawnVortex(s) {
+  s.vortex.push({
+    ang: Math.random() * TAU,
+    rad: 10 + Math.random() * 45,
+    cy: CAV.yCone + 40 + Math.random() * (CAV.yBot - CAV.yCone - 60),
+    av: 3.5 + Math.random() * 4,          // угловая скорость, рад/с
+    ttl: .8 + Math.random() * 1.2,
+    r: 1.2 + Math.random() * 1.6,
+  });
+}
+
+function stepVortex(s, dt) {
+  for (let i = s.vortex.length - 1; i >= 0; i--) {
+    const v = s.vortex[i];
+    v.ttl -= dt;
+    v.ang += v.av * dt;
+    v.rad += dt * 6;
+    if (v.ttl <= 0) s.vortex.splice(i, 1);
+  }
+}
+
+function drawVortex(ctx, f, s) {
+  for (const v of s.vortex) {
+    const x = 118 + Math.cos(v.ang) * v.rad;
+    const y = v.cy + Math.sin(v.ang) * v.rad * .45;
+    const a = clamp01(v.ttl) * .5;
+    ctx.beginPath();
+    ctx.arc(XS(x, f), YS(y, f), v.r * f.s, 0, TAU);
+    ctx.fillStyle = css(mix(s.color, [255, 255, 255], .45), a.toFixed(2));
+    ctx.fill();
+  }
+}
+
+// колечки от лопнувших пузырьков
+function stepRings(s, dt) {
+  for (let i = s.rings.length - 1; i >= 0; i--) {
+    const g = s.rings[i];
+    g.r += dt * 20;
+    g.a -= dt * 1.5;
+    if (g.a <= 0) s.rings.splice(i, 1);
+  }
+}
+
+function drawRings(ctx, f, s) {
+  for (const g of s.rings) {
+    ctx.beginPath();
+    ctx.ellipse(XS(g.x, f), YS(g.y, f), g.r * f.s, Math.max(.5, g.r * f.s * .35), 0, 0, TAU);
+    ctx.strokeStyle = css(mix(s.color, [255, 255, 255], .5), clamp01(g.a).toFixed(2));
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+  }
+}
+
+// пар над кипящей колбой: клубы поднимаются от поверхности, расширяются, тают
+function stepSteam(s, dt) {
+  if (s.boomed) { s.steam.length = 0; return; }
+  const surf = ySurfSvg(s);
+  if (s.heat > 75 && s.level > 3 && s.steam.length < 16 && Math.random() < STEAM_RATE * dt) {
+    const xl = innerXL(surf), xr = innerXR(surf);
+    s.steam.push({
+      x: (xl + xr) / 2 + (Math.random() - .5) * (xr - xl) * .6,
+      y: surf - 4,
+      r: 3 + Math.random() * 4,
+      vy: 14 + Math.random() * 10,
+      ttl: 1.6 + Math.random() * 1.4,
+      ph: Math.random() * TAU,
+    });
+  }
+  for (let i = s.steam.length - 1; i >= 0; i--) {
+    const p = s.steam[i];
+    p.ttl -= dt;
+    p.y -= p.vy * dt;
+    p.r += dt * 4;
+    p.x += Math.sin(s.t * 2 + p.ph) * 3 * dt;
+    if (p.ttl <= 0) s.steam.splice(i, 1);
+  }
+}
+
+function drawSteam(ctx, f, s) {
+  for (const p of s.steam) {
+    const a = clamp01(p.ttl / 1.6) * .16;
+    ctx.beginPath();
+    ctx.arc(XS(p.x, f), YS(p.y, f), p.r * f.s, 0, TAU);
+    ctx.fillStyle = `rgba(225,240,235,${a.toFixed(3)})`;
+    ctx.fill();
+  }
 }
 
 /* ============================================================
@@ -405,7 +590,7 @@ function drawControls(ctx, c, s, f) {
   s.ui.knob = { cx: kx, cy: ky, r: kR };
   drawKnob(ctx, kx, ky, kR, s);
   // «А» в центре крутилки; после нажатия исчезает — «вы вошли в режим управления»
-  if (s.sel === 'burner' && s.active !== 'burner')
+  if (s.sel === 'burner' && s.active !== 'burner' && !s.boomed)
     drawAPrompt(ctx, kx, ky, Math.round(kR * .45), s, false);
 }
 
@@ -550,7 +735,7 @@ function drawTubes(ctx, rect, s) {
     ctx.shadowBlur = 0;
 
     // приглашение «A» над выбранной пробиркой
-    if (sel && !on) drawAPrompt(ctx, x + tw / 2, y - 14, 10, s, false);
+    if (sel && !on && !s.boomed) drawAPrompt(ctx, x + tw / 2, y - 14, 10, s, false);
 
     // горловина-ободок
     ctx.strokeStyle = css(WALL, 0.95);
@@ -561,7 +746,6 @@ function drawTubes(ctx, rect, s) {
     ctx.restore();
   }
 }
-
 
 /* ============================================================
    ГЕОМЕТРИЯ — точный перенос из chemicalBottle.svg (236×321)
@@ -642,7 +826,7 @@ function cavityPath(ctx, f, closeTop = false, continuePath = false) {
   // левый нижний угол + дно (arcTo сам доводит линию до касательной)
   ctx.arcTo(XS(CAV.vLx, f), YS(CAV.yBot, f), XS(CAV.xr, f), YS(CAV.yBot, f), R * f.s);
   // правый нижний угол + конус вверх до плеча
-  ctx.arcTo(XS(CAV.vRx, f), YS(CAV.yBot, f), XS(CAV.xr, f), YS(CAV.yCone, f), R * f.s);
+  ctx.arcTo(XS(CAV.vRx, f), YS(CAV.yBot, f), XS(CAV.xr, f), YS(CAV.yBot, f), R * f.s);
   ctx.lineTo(XS(CAV.xr, f), YS(CAV.yCone, f));                    // конус вверх до плеча
   ctx.lineTo(XS(CAV.xr, f), YS(CAP.y2, f));                       // горло вверх
   if (closeTop) ctx.closePath();
@@ -658,6 +842,9 @@ function drawFlask2D(ctx, r, s) {
   const topLiq = YS(CAP.y2, f);
   const gHeat = clamp01(s.glassHeat / 100);   // накал стекла 0..1 — красит контур в тёплое
 
+  // после взрыва: вместо колбы — осколки, вспышка и надпись рестарта
+  if (s.boomed) { drawBoom(ctx, r, f, s); return; }
+
   // подсветка выбранной/активной колбы — мягкое свечение за стеклом
   const flGlow = s.active === 'flask' ? .20 : s.sel === 'flask' ? .10 : 0;
   if (flGlow) {
@@ -669,7 +856,8 @@ function drawFlask2D(ctx, r, s) {
     ctx.fillRect(r.x - 24, r.y - 24, r.w + 48, r.h + 48);
   }
 
-  const wob = s.shake * Math.sin(s.t * 40) * 3;
+  const boomShake = s.boomed ? Math.max(0, 1 - s.boomT * 2.5) * 7 : 0;
+  const wob = boomShake * Math.sin(s.t * 55) + s.shake * Math.sin(s.t * 40) * 3;
 
   ctx.save();
   ctx.translate(wob, 0);
@@ -767,7 +955,7 @@ function drawFlask2D(ctx, r, s) {
     ctx.fillRect(r.x, botIn - r.h * .18, r.w, r.h * .18);
   }
 
-  // ===== пузырьки: частицы из s.bubbles (svg-координаты) =====
+  // ===== пузырьки: частицы из s.bubbles (svg-координаты), окрашены в цвет жидкости =====
   for (const b of s.bubbles) {
     const bx = XS(b.x + Math.sin(t * 2.2 + b.ph) * 2.5, f);
     const by = YS(b.y, f);
@@ -776,14 +964,14 @@ function drawFlask2D(ctx, r, s) {
     const a = clamp01((b.y - ySurfSvg(s)) / 14) * .85;
     ctx.beginPath();
     ctx.arc(bx, by, br, 0, Math.PI * 2);
-    ctx.strokeStyle = css(WALL, a * .8);
+    ctx.strokeStyle = css(mix(s.color, [255, 255, 255], .6), (a * .9).toFixed(2));
     ctx.lineWidth = 1.2;
     ctx.stroke();
-    ctx.fillStyle = `rgba(255,255,255,${(a * .35).toFixed(3)})`;
+    ctx.fillStyle = css(mix(s.color, [255, 255, 255], .85), (a * .4).toFixed(2));
     ctx.fill();
   }
 
-  // ===== пена у горлышка: осевшие пузырьки =====
+  // ===== пена у горлышка: осевшие пузырьки, тонированы цветом жидкости =====
   for (const p of s.foam) {
     const bx = XS(p.x, f);
     const by = YS(p.y + Math.sin(t * 3 + p.x) * 1.2, f);
@@ -791,14 +979,18 @@ function drawFlask2D(ctx, r, s) {
     const a = clamp01(p.ttl / 1.5) * .8;
     ctx.beginPath();
     ctx.arc(bx, by, br, 0, Math.PI * 2);
-    ctx.fillStyle = `rgba(240,255,235,${(a * .8).toFixed(3)})`;
+    ctx.fillStyle = css(mix(s.color, [255, 255, 255], .78), (a * .85).toFixed(3));
     ctx.fill();
     ctx.strokeStyle = `rgba(255,255,255,${(a * .5).toFixed(3)})`;
     ctx.lineWidth = 1;
     ctx.stroke();
   }
 
+  drawRings(ctx, f, s);      // колечки на местах лопания
+  drawVortex(ctx, f, s);     // завихрение при встряхивании
+
   ctx.restore();
+  drawSteam(ctx, f, s);      // пар над колбой — поверх стекла
   ctx.restore();
 }
 
@@ -808,7 +1000,7 @@ function drawFlask2D(ctx, r, s) {
 export const flask = {
   id: 'flask',
   title: 'колба',
-  armedHint: 'Крестовина/стик — выбор цели · A — активировать · конфорка: стик вверх/вниз · активная пробирка льёт в колбу',
+  armedHint: 'Крестовина/стик — выбор цели · A — активировать · конфорка: стик вверх/вниз · пробирка льёт · колба: стик — встряхнуть',
   deadline: Infinity,   // песочница: общий автопровал витрины отключён
 
   spawn(now) {
