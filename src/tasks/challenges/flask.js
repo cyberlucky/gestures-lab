@@ -92,6 +92,7 @@ function makeState(now) {
       { lvl: 60, col: [10, 132, 255], hit: null },   // синий
     ],
     spawnAcc: 0,        // аккумулятор спавна пузырьков
+    wPhase: 0,          // накопленная фаза волны (интеграл скорости, без скачков)
     knob: { angle: -90, heat: 0, disp: -90, hit: null },   // disp — плавно догоняет angle
     sel: 'burner', active: null,
     stickX: 0, stickY: 0, lastStickT: 0,
@@ -118,6 +119,8 @@ function stepScene(s, dt) {
   // инерция нагрева: колба набирает и отдаёт тепло не мгновенно
   s.heat += (s.knob.heat - s.heat) * Math.min(1, dt * 1.6);
   if (Math.abs(s.heat - s.knob.heat) < 0.5) s.heat = s.knob.heat;
+
+  s.wPhase += (4 + (s.heat / 100) * 9) * dt;   // скорость волны от фактического нагрева
 
   s.shake = Math.max(0, s.shake - dt * 2);
 
@@ -561,7 +564,9 @@ function drawFlask2D(ctx, r, s) {
   // ===== СЛОЙ 3: жидкость — клип по внутренней полости =====
   const level01 = Math.min(1, s.level / 100);
   const heat01 = clamp01(s.heat / 100);
-  const surf = botIn - (botIn - topLiq) * level01 + Math.sin(t * 3) * 2;
+  // амплитуда от фактического нагрева: холодная колба — зеркало, кипение — буря
+  const amp = 0.5 + Math.pow(heat01, 1.5) * 4.5;
+  const surf = botIn - (botIn - topLiq) * level01;
 
   ctx.save();
   cavityPath(ctx, f, true);
@@ -571,10 +576,13 @@ function drawFlask2D(ctx, r, s) {
   ctx.beginPath();
   const xlS = XS(innerXL(CAV.yBot), f);
   const xrS = XS(innerXR(CAV.yBot), f);
-  ctx.moveTo(xlS, surf);
-  const waveSpd = 5 + heat01 * 6;
+  // медленный боб уровня тоже от нагрева (s.wPhase копится в stepScene)
+  ctx.moveTo(xlS, surf + Math.sin(s.wPhase * .6) * amp);
   for (let px = 0; px <= r.w; px += 6)
-    ctx.lineTo(r.x + px, surf + Math.sin(px * 0.09 + t * waveSpd) * 2);
+    ctx.lineTo(r.x + px,
+      surf
+      + Math.sin(px * 0.09 + s.wPhase) * amp                          // основная волна
+      + Math.sin(px * 0.23 - s.wPhase * 1.7) * amp * .4 * heat01);    // мелкая рябь кипения
   ctx.lineTo(xrS, botIn);
   ctx.lineTo(xlS, botIn);
   ctx.closePath();
