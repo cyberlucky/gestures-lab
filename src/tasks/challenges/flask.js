@@ -1,5 +1,7 @@
-// flask.js — колба: точная SVG-геометрия + контроллер (стик + кнопка A).
+// flask.js — колба: точная SVG-геометрия + контроллер из flask_v9 (стик + кнопка A).
 // База — оригинальная версия: геометрия chemicalBottle.svg, пузырьки, пена, шкала.
+// Из flask_v9: синие каплевидные огоньки, стик/кнопка A, ручка при активной конфорке.
+// Из flask_v10: три пробирки RGB-реагентов справа (пока нарисованы — под наливание).
 // Песочница: deadline = Infinity — общий автопровал витрины колбу не гасит.
 
 import { events as bus } from '../../event-system.js';
@@ -90,7 +92,7 @@ function makeState(now) {
       { lvl: 60, col: [10, 132, 255], hit: null },   // синий
     ],
     spawnAcc: 0,        // аккумулятор спавна пузырьков
-    knob: { angle: -90, heat: 0, hit: null },
+    knob: { angle: -90, heat: 0, disp: -90, hit: null },   // disp — плавно догоняет angle
     sel: 'burner', active: null,
     stickX: 0, stickY: 0, lastStickT: 0,
     ui: {},             // хит-зоны: stick, aBtn, iconBurner, iconPour, knob
@@ -109,6 +111,9 @@ function stepScene(s, dt) {
   else if (s.active === 'burner' && s.stickY > .4) s.knob.heat = clamp(s.knob.heat - 70 * dt, 0, 100);
   // ручка всегда показывает текущий нагрев (источник истины — knob.heat)
   s.knob.angle = clamp(-90 + s.knob.heat * 2.7, -90, 180);
+  // плавная анимация: disp догоняет angle (быстро в начале хода, мягко доезжает в конце)
+  s.knob.disp += (s.knob.angle - s.knob.disp) * Math.min(1, dt * 12);
+  if (Math.abs(s.knob.angle - s.knob.disp) < 0.2) s.knob.disp = s.knob.angle; // докрутка до точки
 
   // инерция нагрева: колба набирает и отдаёт тепло не мгновенно
   s.heat += (s.knob.heat - s.heat) * Math.min(1, dt * 1.6);
@@ -122,14 +127,13 @@ function stepScene(s, dt) {
 function drawScene(ctx, rect, s) {
   lastCtx = ctx;
   s.ui = s.ui || {};
-  const PAD = Math.max(14, rect.w * 0.055);   // отступ сцены от левого края
   const baseW = rect.w * 0.30;
 
   const stripH = Math.max(84, Math.min(120, rect.h * 0.17));
-  const flaskRect = { x: rect.x + PAD, y: rect.y, w: baseW, h: rect.h - stripH };
+  const flaskRect = { x: rect.x, y: rect.y, w: baseW, h: rect.h - stripH };
   drawFlask2D(ctx, flaskRect, s);
   drawUnderFlask(ctx, flaskRect, rect, s);
-  drawTubes(ctx, { x: rect.x + PAD, y: rect.y, w: rect.w - PAD, h: rect.h }, s);
+  drawTubes(ctx, rect, s);
 }
 
 /* ============================================================
@@ -259,14 +263,14 @@ function drawKnob(ctx, x, y, R, s) {
     ctx.stroke();
   }
   // дуга уровня
-  const a0 = -Math.PI / 2, a1 = -Math.PI / 2 + (s.knob.heat / 100) * Math.PI * 1.5;
+  const a0 = -Math.PI / 2, a1 = (s.knob.disp ?? s.knob.angle) * Math.PI / 180;
   ctx.beginPath(); ctx.arc(x, y, R * 1.3, a0, Math.max(a0 + .01, a1));
   ctx.strokeStyle = 'rgba(255,150,40,.8)'; ctx.lineWidth = 3; ctx.stroke();
   // корпус и указатель
   ctx.beginPath(); ctx.arc(x, y, R, 0, TAU);
   ctx.fillStyle = 'rgba(20,26,20,.95)'; ctx.fill();
   ctx.strokeStyle = `rgba(${LIME},.8)`; ctx.lineWidth = 2; ctx.stroke();
-  const pa = (s.knob.angle - 90) * Math.PI / 180 + Math.PI / 2;
+  const pa = ((s.knob.disp ?? s.knob.angle) - 90) * Math.PI / 180 + Math.PI / 2;
   ctx.beginPath();
   ctx.moveTo(x + Math.cos(pa) * R * .25, y + Math.sin(pa) * R * .25);
   ctx.lineTo(x + Math.cos(pa) * R * .85, y + Math.sin(pa) * R * .85);
@@ -287,7 +291,7 @@ function drawControls(ctx, c, s, f) {
 
 function drawIconBurner(ctx, x, y, r, s) {
   const sel = s.sel === 'burner', on = s.active === 'burner';
-  const a = (s.knob.angle - 90) * Math.PI / 180 - Math.PI / 2;
+  const a = ((s.knob.disp ?? s.knob.angle) - 90) * Math.PI / 180 + Math.PI / 2;
   if (on) {
     const g = ctx.createRadialGradient(x, y, 2, x, y, r * 2);
     g.addColorStop(0, `rgba(${LIME},.25)`); g.addColorStop(1, `rgba(${LIME},0)`);
