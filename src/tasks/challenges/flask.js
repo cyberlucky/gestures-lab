@@ -55,8 +55,8 @@ bus.on('stick:moved', ({ x, y }) => {
 bus.on('button:pressed', (b) => {
   if (!live) return;
   if (b.name === 'A' && live.sel) live.active = live.active === live.sel ? null : live.sel;
-  // крестовина листает цели по кругу
-  else if (b.name === 'Up' || b.name === 'Down') {
+  // крестовина листает цели только пока ни одна не активна
+  else if (!live.active && (b.name === 'Up' || b.name === 'Down')) {
     const dir = b.name === 'Up' ? 1 : -1;
     const i = (TARGETS.indexOf(live.sel) + dir + TARGETS.length) % TARGETS.length;
     live.sel = TARGETS[i];
