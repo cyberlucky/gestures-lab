@@ -266,7 +266,7 @@ function drawKnob(ctx, x, y, R, s) {
   ctx.beginPath(); ctx.arc(x, y, R, 0, TAU);
   ctx.fillStyle = 'rgba(20,26,20,.95)'; ctx.fill();
   ctx.strokeStyle = `rgba(${LIME},.8)`; ctx.lineWidth = 2; ctx.stroke();
-  const pa = (s.knob.angle - 90) * Math.PI / 180 - Math.PI / 2;
+  const pa = (s.knob.angle - 90) * Math.PI / 180 + Math.PI / 2;
   ctx.beginPath();
   ctx.moveTo(x + Math.cos(pa) * R * .25, y + Math.sin(pa) * R * .25);
   ctx.lineTo(x + Math.cos(pa) * R * .85, y + Math.sin(pa) * R * .85);
