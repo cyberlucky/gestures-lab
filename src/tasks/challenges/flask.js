@@ -2,6 +2,7 @@
 // База — оригинальная версия: геометрия chemicalBottle.svg, пузырьки, пена, шкала.
 // Из flask_v9: синие каплевидные огоньки, стик/кнопка A, ручка при активной конфорке.
 // Из flask_v10: три пробирки RGB-реагентов справа (пока нарисованы — под наливание).
+// Выбор целей: конфорка → R → G → B стиком или крестовиной, приглашение «A» у выбранной цели.
 // Песочница: deadline = Infinity — общий автопровал витрины колбу не гасит.
 
 import { events as bus } from '../../event-system.js';
@@ -12,6 +13,9 @@ const LIME = '198,255,51';           // то же цветовое ядро ст
 const BLUE = '90,170,255';           // пламя газа
 const HEAT_STICK = 55;               // с этого нагрева пузырьки начинают липнуть пеной
 const FOAM_MAX = 22;                 // сколько пенных пузырей держим у горла
+
+// порядок выбора: конфорка → R → G → B (листается стиком/крестовиной по кругу)
+const TARGETS = ['burner', 'flask', 'tube0', 'tube1', 'tube2'];
 
 const TAU = Math.PI * 2;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -36,12 +40,25 @@ bus.on('stick:moved', ({ x, y }) => {
   live.stickY = clamp(y, -1, 1);
   live.lastStickT = live.t;
   if (live.active === 'burner') return;      // стик занят температурой, выбор не трогаем
-  if (Math.abs(y) > .55) live.sel = y < 0 ? 'burner' : 'pour';
+  // флик по вертикали: один шаг выбора за движение от нейтрали
+  if (Math.abs(y) > .55 && !live.flick) {
+    live.flick = true;
+    const dir = y < 0 ? 1 : -1;              // вверх — следующая, вниз — предыдущая
+    const i = (TARGETS.indexOf(live.sel) + dir + TARGETS.length) % TARGETS.length;
+    live.sel = TARGETS[i];
+  }
+  if (Math.abs(y) < .3) live.flick = false;  // стик вернулся к нейтрали — готов к новому флику
 });
 
 bus.on('button:pressed', (b) => {
   if (!live) return;
   if (b.name === 'A' && live.sel) live.active = live.active === live.sel ? null : live.sel;
+  // крестовина листает цели по кругу
+  else if (b.name === 'Up' || b.name === 'Down') {
+    const dir = b.name === 'Up' ? 1 : -1;
+    const i = (TARGETS.indexOf(live.sel) + dir + TARGETS.length) % TARGETS.length;
+    live.sel = TARGETS[i];
+  }
 });
 
 bus.on('pointer:down', (p) => {
@@ -67,6 +84,15 @@ bus.on('pointer:down', (p) => {
     live.knob.angle = Math.round(a);
     live.knob.heat = Math.round((a + 90) / 270 * 100);
     return;
+  }
+  // клик по пробирке: выбор цели, повторный клик по выбранной — активация
+  for (let i = 0; i < live.tubes.length; i++) {
+    const h = live.tubes[i].hit;
+    if (h && pt.x >= h.x && pt.x <= h.x + h.w && pt.y >= h.y && pt.y <= h.y + h.h) {
+      if (live.sel === `tube${i}`) live.active = live.active === live.sel ? null : `tube${i}`;
+      else live.sel = `tube${i}`;
+      return;
+    }
   }
   // клик мимо всего — сняли активацию, вернулись к выбору
   if (live.active) live.active = null;
@@ -95,6 +121,7 @@ function makeState(now) {
     wPhase: 0,          // накопленная фаза волны (интеграл скорости, без скачков)
     knob: { angle: -90, heat: 0, disp: -90, hit: null },   // disp — плавно догоняет angle
     sel: 'burner', active: null,
+    flick: false,       // стик «в движении» — флик срабатывает один раз за наклон
     stickX: 0, stickY: 0, lastStickT: 0,
     ui: {},             // хит-зоны: stick, aBtn, iconBurner, iconPour, knob
   };
@@ -135,6 +162,10 @@ function drawScene(ctx, rect, s) {
 
   const stripH = Math.max(84, Math.min(120, rect.h * 0.17));
   const flaskRect = { x: rect.x + PAD, y: rect.y, w: baseW, h: rect.h - stripH };
+
+  if (s.sel === 'flask' && s.active !== 'flask')
+    drawAPrompt(ctx, flaskRect.x + flaskRect.w / 2, flaskRect.y + flaskRect.h * .55, 18, s, false);
+
   drawFlask2D(ctx, flaskRect, s);
   drawUnderFlask(ctx, flaskRect, rect, s);
   drawTubes(ctx, { x: rect.x + PAD, y: rect.y, w: rect.w - PAD, h: rect.h }, s);
@@ -293,6 +324,30 @@ function drawControls(ctx, c, s, f) {
   const ky = clamp(yB + kR * 1.85, c.y + kR + 4, c.y + c.h - kR - 6);
   s.ui.knob = { cx: kx, cy: ky, r: kR };
   drawKnob(ctx, kx, ky, kR, s);
+  // приглашение «A» у конфорки: по центру ручки по горизонтали, выше неё
+  if (s.sel === 'burner' && s.active !== 'burner')
+    drawAPrompt(ctx, kx, ky, Math.round(kR * .45), s, false);
+}
+
+/* ---------- приглашение «A» над выбранной целью ---------- */
+function drawAPrompt(ctx, x, y, r, s, on) {
+  const a = on ? 1 : .55 + .35 * Math.sin(s.t * 4);   // активная горит ровно, выбранная пульсирует
+  // if (on) {
+  //   const g = ctx.createRadialGradient(x, y, 1, x, y, r * 2);
+  //   g.addColorStop(0, `rgba(${LIME},.25)`); g.addColorStop(1, `rgba(${LIME},0)`);
+  //   ctx.fillStyle = g;
+  //   ctx.beginPath(); ctx.arc(x, y, r * 2, 0, TAU); ctx.fill();
+  // }
+  ctx.beginPath(); ctx.arc(x, y, r, 0, TAU);
+  ctx.strokeStyle = `rgba(${LIME},${a})`;
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+  ctx.fillStyle = `rgba(255,255,255,${a})`;
+  ctx.font = `bold ${Math.round(r)}px monospace`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('A', x, y + 1);
+  ctx.textBaseline = 'alphabetic';
 }
 
 function drawIconBurner(ctx, x, y, r, s) {
@@ -400,14 +455,19 @@ function drawTubes(ctx, rect, s) {
     ctx.restore();
 
     // ---- корпус поверх жидкости: неоновый контур остаётся целым ----
+    const sel = s.sel === `tube${i}`;
+    const on = s.active === `tube${i}`;
     bodyPath(ctx);
-    ctx.strokeStyle = css(WALL, 0.95);
-    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = css(WALL, on ? 1 : sel ? .9 : .55);
+    ctx.lineWidth = on || sel ? 2.6 : 2.2;
     ctx.lineJoin = 'round';
     ctx.shadowColor = 'rgba(198,255,51,.55)';
-    ctx.shadowBlur = 8;
+    ctx.shadowBlur = on ? 14 : sel ? 10 : 8;
     ctx.stroke();
     ctx.shadowBlur = 0;
+
+    // приглашение «A» над выбранной пробиркой
+    if (sel && !on) drawAPrompt(ctx, x + tw / 2, y - 14, 10, s, false);
 
     // горловина-ободок
     ctx.strokeStyle = css(WALL, 0.95);
@@ -507,6 +567,17 @@ function cavityPath(ctx, f, closeTop = false, continuePath = false) {
 
 // ===== 2D-рендер колбы в арене =====
 function drawFlask2D(ctx, r, s) {
+  // подсветка выбранной/активной колбы — мягкое свечение за стеклом
+  const flGlow = s.active === 'flask' ? .20 : s.sel === 'flask' ? .10 : 0;
+  if (flGlow) {
+    const cx = r.x + r.w / 2, cy = r.y + r.h * .55;
+    const g = ctx.createRadialGradient(cx, cy, 8, cx, cy, r.w * .75);
+    g.addColorStop(0, `rgba(${LIME},${flGlow})`);
+    g.addColorStop(1, `rgba(${LIME},0)`);
+    ctx.fillStyle = g;
+    ctx.fillRect(r.x - 24, r.y - 24, r.w + 48, r.h + 48);
+  }
+
   const f = fit(r);
   const k = f.s;
   const t = s.t;
@@ -637,7 +708,7 @@ function drawFlask2D(ctx, r, s) {
 export const flask = {
   id: 'flask',
   title: 'колба',
-  armedHint: 'Стик — выбор · A — активировать · активная конфорка: стик вверх/вниз — температура',
+  armedHint: 'Крестовина/стик — выбор цели · A — активировать · конфорка: стик вверх/вниз — температура',
   deadline: Infinity,   // песочница: общий автопровал витрины отключён
 
   spawn(now) {
