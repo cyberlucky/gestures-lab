@@ -203,16 +203,18 @@ function stepBubbles(s, dt) {
    ============================================================ */
 function drawFlames(ctx, f, s) {
   const h = s.heat;
-  if (h < 3) return;
+  if (h < 1) return;
   const xC = XS(118, f), yB = YS(FLOOR.y + 35, f);
   const flames = [
-    { dx: -18, k: h > 55 ? .7 : 0, ph: 0 },
-    { dx: 0,   k: 1,               ph: 2.1 },
-    { dx: 18,  k: h > 55 ? .7 : 0, ph: 4.2 },
+    { dx: -36,  k: .6, ph: 4.2 },
+    { dx: -18, k: .7, ph: 0 },
+    { dx: 0,   k: 1,  ph: 2.1 },
+    { dx: 18,  k: .7, ph: 4.2 },
+    { dx: 36, k: .6, ph: 0 },
   ];
   for (const fl of flames) {
     if (fl.k <= 0) continue;
-    const H_ = (6 + h / 100 * 20) * fl.k * f.s * (1 + Math.sin(s.t * 9 + fl.ph) * .08);
+    const H_ = (12 + h / 100 * 20) * fl.k * f.s * (1 + Math.sin(s.t * 48 + fl.ph) * .08);
     const W_ = H_ * .5;
     const fx = xC + fl.dx * f.s, fy = yB;
     // свечение
