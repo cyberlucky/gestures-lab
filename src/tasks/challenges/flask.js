@@ -127,13 +127,14 @@ function stepScene(s, dt) {
 function drawScene(ctx, rect, s) {
   lastCtx = ctx;
   s.ui = s.ui || {};
+  const PAD = Math.max(14, rect.w * 0.055);   // отступ сцены от левого края
   const baseW = rect.w * 0.30;
 
   const stripH = Math.max(84, Math.min(120, rect.h * 0.17));
-  const flaskRect = { x: rect.x, y: rect.y, w: baseW, h: rect.h - stripH };
+  const flaskRect = { x: rect.x + PAD, y: rect.y, w: baseW, h: rect.h - stripH };
   drawFlask2D(ctx, flaskRect, s);
   drawUnderFlask(ctx, flaskRect, rect, s);
-  drawTubes(ctx, rect, s);
+  drawTubes(ctx, { x: rect.x + PAD, y: rect.y, w: rect.w - PAD, h: rect.h }, s);
 }
 
 /* ============================================================
