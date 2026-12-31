@@ -1,7 +1,5 @@
-// flask.js — колба: точная SVG-геометрия + контроллер из flask_v9 (стик + кнопка A).
+// flask.js — колба: точная SVG-геометрия + контроллер (стик + кнопка A).
 // База — оригинальная версия: геометрия chemicalBottle.svg, пузырьки, пена, шкала.
-// Из flask_v9: синие каплевидные огоньки, стик/кнопка A, ручка при активной конфорке.
-// Из flask_v10: три пробирки RGB-реагентов справа (пока нарисованы — под наливание).
 // Песочница: deadline = Infinity — общий автопровал витрины колбу не гасит.
 
 import { events as bus } from '../../event-system.js';
@@ -124,13 +122,14 @@ function stepScene(s, dt) {
 function drawScene(ctx, rect, s) {
   lastCtx = ctx;
   s.ui = s.ui || {};
+  const PAD = Math.max(14, rect.w * 0.055);   // отступ сцены от левого края
   const baseW = rect.w * 0.30;
 
   const stripH = Math.max(84, Math.min(120, rect.h * 0.17));
-  const flaskRect = { x: rect.x, y: rect.y, w: baseW, h: rect.h - stripH };
+  const flaskRect = { x: rect.x + PAD, y: rect.y, w: baseW, h: rect.h - stripH };
   drawFlask2D(ctx, flaskRect, s);
   drawUnderFlask(ctx, flaskRect, rect, s);
-  drawTubes(ctx, rect, s);
+  drawTubes(ctx, { x: rect.x + PAD, y: rect.y, w: rect.w - PAD, h: rect.h }, s);
 }
 
 /* ============================================================
@@ -342,43 +341,63 @@ function drawTubes(ctx, rect, s) {
     const y = cyA - th / 2;
     t.hit = { x: x - tw * 0.5, y, w: tw * 2, h: th };
 
-    ctx.save();
-
-    // корпус: скруглённое дно
     const r = tw / 2;
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo(x, y + th - r);
-    ctx.arc(x + tw / 2, y + th - r, r, Math.PI, 0, true);
-    ctx.lineTo(x + tw, y);
-    ctx.strokeStyle = css(WALL, 0.95);
-    ctx.lineWidth = 2.2;
-    ctx.stroke();
 
-    // жидкость
-    const lvl = clamp(t.lvl / 100, 0.05, 1);
-    const inX = x + 3, inW = tw - 6;
-    const liqTop = y + (th - r) * (1 - lvl) + r * 0.4;
-    const liqBot = y + th - r * 0.2;
+    // полость пробирки: ровный контур без стыков — им же клипуем жидкость
+    const bodyPath = (p) => {
+      p.beginPath();
+      p.moveTo(x, y);
+      p.lineTo(x, y + th - r);
+      p.arc(x + tw / 2, y + th - r, r, Math.PI, 0, true);
+      p.lineTo(x + tw, y);
+      p.closePath();
+    };
+
     ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(inX, y + 2);
-    ctx.lineTo(inX, y + th - r);
-    ctx.arc(x + tw / 2, y + th - r, r + 0.5, Math.PI, 0, true);
-    ctx.lineTo(inX + inW, y + 2);
-    ctx.closePath();
+
+    // ---- жидкость: клип по полости, заливка с запасом — до самых стенок ----
+    const lvl = clamp(t.lvl / 100, 0.05, 1);
+    const liqTop = y + (th - r) * (1 - lvl) + r * 0.4;
+    const liqBot = y + th;
+    ctx.save();
+    bodyPath(ctx);
     ctx.clip();
     const g = ctx.createLinearGradient(0, liqTop, 0, liqBot);
     g.addColorStop(0, css(t.col, 0.95));
     g.addColorStop(1, css(t.col, 0.55));
     ctx.fillStyle = g;
-    ctx.fillRect(inX - 2, liqTop, inW + 4, liqBot - liqTop + 4);
-    // поверхность дышит
-    ctx.strokeStyle = 'rgba(255,255,255,0.5)';
-    ctx.lineWidth = 1.4;
+    ctx.fillRect(x - 4, liqTop, tw + 8, liqBot - liqTop + 4);
+
+    // поверхность дышит — лёгкая светлая линия по уровню
     ctx.beginPath();
+    for (let px = 0; px <= tw; px += 4) {
+      const py = liqTop + Math.sin(s.t * 2 + i * 2.1 + px * 0.12) * 1.2;
+      px ? ctx.lineTo(x + px, py) : ctx.moveTo(x, py);
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,.45)';
+    ctx.lineWidth = 1.4;
     ctx.stroke();
+
+    // блик стекла — вертикальная полоска света на всю высоту
+    ctx.beginPath();
+    ctx.moveTo(x + tw * .24, y + 5);
+    ctx.lineTo(x + tw * .24, y + th - r * .7);
+    ctx.strokeStyle = 'rgba(255,255,255,.16)';
+    ctx.lineWidth = Math.max(2, tw * .14);
+    ctx.lineCap = 'round';
+    ctx.stroke();
+    ctx.lineCap = 'butt';
     ctx.restore();
+
+    // ---- корпус поверх жидкости: неоновый контур остаётся целым ----
+    bodyPath(ctx);
+    ctx.strokeStyle = css(WALL, 0.95);
+    ctx.lineWidth = 2.2;
+    ctx.lineJoin = 'round';
+    ctx.shadowColor = 'rgba(198,255,51,.55)';
+    ctx.shadowBlur = 8;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
 
     // горловина-ободок
     ctx.strokeStyle = css(WALL, 0.95);

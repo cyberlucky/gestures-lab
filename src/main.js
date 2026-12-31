@@ -350,7 +350,7 @@ function drawArena() {
 
   ctx.fillStyle = ACC; ctx.textAlign = 'center';
   ctx.font = `600 ${Math.max(12, q.w * .055)}px monospace`;
-  ctx.fillText(title, cx, q.y + 30);
+  ctx.fillText(title, cx, q.y + 25);
 
   if (app.phase === 'armed') {
     const task = taskById(app.sel);
